@@ -1,6 +1,6 @@
 # 现在应该看哪些文件
 
-**当前用户任务：运行公开PubMedQA开发池全部500题的Lucene BM25 RAG基线。** 已通过原QA入口19项替身接线及用户3题真实联调；后者每题32唯一命中，96条完整正文／ID／PMID／locator均与89个相关原分片对应记录一致，8处引用ID均来自本题命中，3条响应ok、完整用量36620 tokens。三题不作效果结论或医学支持率结论；完整CLI8.19s／RSS1230676KiB／退出0，样本分阶段延迟另存。验收results/pubmedqa_bm25_lucene_rag_dev_smoke_3_01_validation.json保存实际原件指纹，助手未重跑排名查询或API。当前代码SHA=bc197d236dd1da0d5878fafb42c26ab257f51b9981520e447f0fca18b3acc2a9，模型profile及QA／数据／评分核心与原500题闭卷一致。下一轮准备results/pubmedqa_bm25_lucene_rag_dev_500_01_preparation.json，状态prepared_not_executed；沿原入口、deepseek_flash、完整索引和k=32，去掉limit、新运行名，完整参数与命令已记录。500题全部结束后与61.0%／Macro-F1 0.470773闭卷逐题比较，包含失败题；MIRAGE最终7663尚未运行。
+**当前用户任务：恢复API余额后，以02编号完整重跑500题RAG。** 01轮实际保存500条，353成功、147均为HTTP402 Insufficient Balance；全部题目都有32条命中，程序退出0不表示API全部成功。当前53.4%包含调用失败，不作为完整响应的RAG质量结论；4900089 tokens仅为353条已知用量，147条未知。核验results/pubmedqa_bm25_lucene_rag_dev_500_01_validation.json保留原件及错误分布；JSONL用逐物理行方式读取，原正文U+2029不应被splitlines拆开。用户明确要求全部重跑，因此不新增恢复功能或修改核心。新轮pubmedqa_bm25_lucene_rag_dev_500_02保持原入口、deepseek_flash、完整索引、k=32及全部500题，准备记录为prepared_not_executed；01的全部输出原样保留。原19项替身验收、3题真实联调及完整索引身份保持，500题闭卷61.0%／Macro-F1 0.470773继续作为对照，MIRAGE7663未运行。
 
 PubMedQA开发池已由用户亲自准备并通过实际核查：固定原作者提交1cbae8e，1000专家题减官方500测试得到500开发，MIRAGE测试ID／全题库规范化题干／记录中参考PMID交集均0。读取shape=(500,4)，标签yes／no／maybe为276／169／55；已有数据加载器直接复用。真实日志／资源及数据指纹见results/pubmedqa_development_prepare_01_validation.json，没有模型成绩。原准备记录保留历史状态；PR #1已合并，一次性例外结束，本轮恢复main提交推送。
 
