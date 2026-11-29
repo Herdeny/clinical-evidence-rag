@@ -1,6 +1,6 @@
 # 现在应该看哪些文件
 
-**当前用户任务：在原evidence_review.py增加回答后审查函数，尚未实现。** 20道退步题已离线初读，结果在results/pubmedqa_bm25_lucene_rag_dev_500_02_regressions_20_review.json；全部本地gold与原ori_pqal一致，官方76.8%评分保持。笔记只是助手初步线索，包含跨研究条件串用、选项／谓词错位、确定程度外推、题意／标签张力及一次API超时，不是医生标注或新benchmark。新增EvidenceQuote、AnswerReview及review_answer(query,options,answer,hits,*,llm)，原review_evidence及QA基线不改；五字段审查与七字段运行返回约定见PROJECT_CONTEXT.md第1节。精确原句校验建立来源链接，不代表已证明医学蕴含；不向运行时输入gold或官方LONG_ANSWER，不自动改答案或补查。仅借鉴Self-RAG核验维度，原版反思token训练未实现；用户写核心，助手验收后再由用户运行真实API。完整500题基线、01余额失败轮及全部原件继续保留。
+**当前用户任务：执行一次真实回答后审查。** evidence_review.py已完成EvidenceQuote／AnswerReview／review_answer，源码SHA=bbdbf881244680ff2260fefe44b066f3860cd5bf331e66065a3988f6fc01bce3；用户写主体与输入校验，助手按明确授权补返回引用校验，并修正实际ID映射及重复调用。33项纯本地假响应检查通过，旧充分性函数AST不变；验收results/answer_review_core_validation_01.json，没有真实审查语义成绩。命令记录results/pubmedqa_answer_review_smoke_1_01_source_snapshot/user_terminal_command.sh仅通过语法检查，准备为prepared_not_executed；它只读已有公开dev一题11888773的原答案和32条原命中，以deepseek_flash调用一次审查并独立保存结果／用量／日志／资源。原76.8%基线及20题初步笔记不改，没有把标准答案或离线诊断提供给模型，不新增Python业务入口。用户真实运行后再检查原句与诊断；批量接入、自动修订及有限补查尚未完成。
 
 PubMedQA开发池已由用户亲自准备并通过实际核查：固定原作者提交1cbae8e，1000专家题减官方500测试得到500开发，MIRAGE测试ID／全题库规范化题干／记录中参考PMID交集均0。读取shape=(500,4)，标签yes／no／maybe为276／169／55；已有数据加载器直接复用。真实日志／资源及数据指纹见results/pubmedqa_development_prepare_01_validation.json，没有模型成绩。原准备记录保留历史状态；PR #1已合并，一次性例外结束，本轮恢复main提交推送。
 

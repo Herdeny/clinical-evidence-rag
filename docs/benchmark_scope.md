@@ -41,7 +41,7 @@ RAG唯一失败pubmedqa:25255719为APITimeoutError: Request timed out.，QA等�
 
 [PubMedQA原论文](https://aclanthology.org/D19-1259/)的任务依据对应摘要概括研究结论；本项目采用无给定context、检索MedRAG完整摘要的公开RAG设置，检索文献可能含论文结论，不能与原论文给定无结论context的阅读理解成绩混称。官方LONG_ANSWER和参考PMID只用于离线诊断，不能作为运行时额外提示。笔记位于results/pubmedqa_bm25_lucene_rag_dev_500_02_regressions_20_review.json，保留原材料SHA及每题观察；它不是新的医学benchmark。
 
-下一项在原evidence_review.py追加回答后审查，只诊断选项／理由自洽、范围与确定程度、理由的证据支持和可回查原句，保留基线。已阅读[Self-RAG官方仓库](https://github.com/AkariAsai/self-rag)：原实现训练模型通过反思token按需检索与细粒度批判；本项目计划是现有模型API上的结构化审查函数，未训练或复现其模型，尚未实现或获得审查收益。
+原evidence_review.py现已追加回答后审查，诊断选项／理由自洽、范围与确定程度、理由证据支持及可回查原句；33项纯本地假响应检查通过，旧充分性函数AST保持，原基线不变。下一项由用户执行pubmedqa_answer_review_smoke_1_01，只审查既有11888773原答案及32条原命中，单次API，不重检索或重新生成答案，不传官方标签；命令记录与准备状态为prepared_not_executed，仅语法检查。已阅读[Self-RAG官方仓库](https://github.com/AkariAsai/self-rag)：原实现训练模型通过反思token按需检索与细粒度批判；本项目已实现现有模型API上的结构化审查函数并通过本地检查，未训练或复现其模型，尚无真实语义审查或端到端收益。
 
 ## 2026-11-27：检索语料也只采用公开发布的数据集
 
