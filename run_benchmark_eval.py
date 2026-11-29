@@ -20,6 +20,30 @@ from retrieve_core import retrieve
 from retrieve_rrf import retrieve_rrf
 from qa_core import iter_question_answers  # 逐题产生回答记录。
 
+def check_output_paths(result_dir, run_names):  # 在读取数据或加载模型前，检查本轮全部输出前缀。
+    for run_name in run_names:  # 同时支持单组输出和原问题／改写问题两组输出。
+        for suffix in ("results.jsonl", "summary.json", "run.json"):  # 每个前缀对应项目现有的三份输出。
+            output_path = result_dir / f"{run_name}_{suffix}"  # 根据完整前缀构造实际文件路径。
+            if output_path.exists():  # 任一文件已存在时就停止，不创建目录或文件。
+                raise FileExistsError(output_path)  # 保留具体冲突路径，供调用方更换运行编号。
+
+
+def build_llm(config_dir, model_name, *, env_path):  # 为问答和审查共用客户端构造及公开配置记录。
+    profile_path = config_dir / "llm_profiles.json"  # 读取调用方明确指定的配置目录。
+    profile_bytes = profile_path.read_bytes()  # 只读取一次，解析和内容指纹使用相同字节。
+    llm_profile = json.loads(profile_bytes)[model_name]  # 按现有配置键选择实际模型参数。
+    load_dotenv(env_path, override=False)  # 沿用原入口的环境加载方式，不覆盖已有环境变量。
+    llm = ChatDeepSeek(**llm_profile)  # 每次入口运行创建一个客户端，供整批调用复用。
+    llm_config = {  # 只返回可写入运行记录的公开配置。
+        "config_dir": str(config_dir.resolve()),  # 保留原QA配置目录字段。
+        "profile_name": model_name,  # 保留原QA选择模型配置键的字段名。
+        "llm_profile": llm_profile,  # 保留本次实际使用的公开模型参数。
+        "llm_profile_path": str(profile_path.resolve()),  # 保留配置文件的绝对路径。
+        "llm_profile_sha256": hashlib.sha256(profile_bytes).hexdigest(),  # 记录刚才解析的同一份配置内容。
+    }  # 不将客户端或环境内容放入运行配置。
+    return llm, llm_config  # 业务入口分别使用客户端和可序列化的公共信息。
+
+
 def build_retriever(method, corpus_df, *, config_dir, cache_dir, evidence_path, embedding_model="bge_small"):  # 根据已读取的语料构造检索器，并返回方法配置。
     if method not in ("bm25", "dense", "rrf"):  # 共享函数只支持已经实现的三种方法。
         raise ValueError(f"Unknown method: {method}")  # 对不支持的方法给出明确错误。
@@ -121,11 +145,7 @@ def main(method, config_dir, data_dir, split, cache_dir, run_name, *, embedding_
 
     result_dir = Path(__file__).resolve().parent / "results"  # 沿用项目原来的输出目录。
     prefixes = (run_name,) if rewrite_path is None else (f"{run_name}_original", f"{run_name}_rewritten")  # 根据模式确定一个或两个输出前缀。
-    for prefix in prefixes:  # 检查本轮每一组输出。
-        for suffix in ("results.jsonl", "run.json", "summary.json"):  # 每组都有这三份文件。
-            output_path = result_dir / f"{prefix}_{suffix}"  # 拼出实际保存路径。
-            if output_path.exists():  # 任意一份已存在，就在模型或索引构造前停止。
-                raise FileExistsError(output_path)  # 明确指出发生冲突的文件。
+    check_output_paths(result_dir, prefixes)  # 在数据读取和检索器构造前，共用单组或两组输出检查。
         
     corpus_df, queries_df, qrels = load_beir_dataset(data_dir, split=split)
     
@@ -195,9 +215,7 @@ def main_qa(config_dir, benchmark_path,
     
     root = Path(__file__).resolve().parent
     run_name = run_name if run_name else f"qa_{task or 'all'}_{mode}_{model_name}"
-    for suffix in ("results.jsonl", "summary.json", "run.json"):  # 检查本轮三份输出。
-        output_path = root / "results" / f"{run_name}_{suffix}"  # 先生成文件名字符串，再与目录连接。
-        if output_path.exists(): raise FileExistsError(output_path)  # 已有文件时明确指出冲突位置。
+    check_output_paths(root / "results", (run_name,))  # 在题目读取及模型／索引构造前检查单组输出。
     
     questions_df, gold_answers = load_mirage_dataset(benchmark_path, task=task)
     available_count = len(questions_df)
@@ -279,16 +297,12 @@ def main_qa(config_dir, benchmark_path,
             if not retrieval_config:  # 字典类型正确后，再检查是否为空。
                 raise ValueError("retrieval_config must not be empty")  # 避免缺少检索配置记录。
                 
-        llm_profile = json.loads((config_dir / "llm_profiles.json").read_text(encoding="utf-8"))[model_name]
-        
-        load_dotenv(root / ".env", override=False)
-        llm = ChatDeepSeek(**llm_profile)
+        llm, llm_config = build_llm(config_dir, model_name, env_path=root / ".env")  # 输入检查后构造整批共用的客户端及公开信息。
         
         records = iter_question_answers(questions_df, llm=llm, mode=mode, retrieve_fn=retrieve_fn, k=k)
         
         score_fn = partial(evaluate_multiple_choice, questions_df, gold_answers)
         
-        profile_path = config_dir / "llm_profiles.json"  # 定位本次实际使用的公开模型配置文件。
         source_files = (  # 保存影响本次生成、评分和落盘行为的源码身份。
             "benchmark_data.py",  # 题目读取与标准答案分离。
             "qa_core.py",  # 单题生成及批量迭代。
@@ -301,11 +315,7 @@ def main_qa(config_dir, benchmark_path,
         config = {  # 只记录公开配置和实际运行身份。
             "benchmark_path": str(benchmark_path.resolve()),  # 题库文件绝对路径，转字符串供JSON保存。
             "benchmark_sha256": hashlib.sha256(benchmark_path.read_bytes()).hexdigest(),  # 固定本次题库内容。
-            "config_dir": str(config_dir.resolve()),  # 实际使用的配置目录。
-            "profile_name": model_name,  # 用户选择的模型配置名称。
-            "llm_profile": llm_profile,  # 已读取的公开模型参数，不包含环境密钥。
-            "llm_profile_path": str(profile_path.resolve()),  # 模型配置文件的实际位置。
-            "llm_profile_sha256": hashlib.sha256(profile_path.read_bytes()).hexdigest(),  # 固定整份模型配置文件内容。
+            **llm_config,  # 展开公共构造函数返回的原有五个配置字段。
             "task": task,  # 指定的子任务；None表示读取所选文件中的全部任务。
             "limit": limit,  # 用户请求的题数上限；None表示不限制。
             "available_count": available_count,  # 应用limit之前的可用题数。
@@ -332,6 +342,7 @@ def main_qa(config_dir, benchmark_path,
     finally:
         if searcher is not None:
             searcher.close()
+
 
 if __name__ == "__main__":
     root = Path(__file__).resolve().parent
