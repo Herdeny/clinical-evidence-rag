@@ -1,6 +1,6 @@
 # 现在应该看哪些文件
 
-**当前用户任务：恢复API余额后，以02编号完整重跑500题RAG。** 01轮实际保存500条，353成功、147均为HTTP402 Insufficient Balance；全部题目都有32条命中，程序退出0不表示API全部成功。当前53.4%包含调用失败，不作为完整响应的RAG质量结论；4900089 tokens仅为353条已知用量，147条未知。核验results/pubmedqa_bm25_lucene_rag_dev_500_01_validation.json保留原件及错误分布；JSONL用逐物理行方式读取，原正文U+2029不应被splitlines拆开。用户明确要求全部重跑，因此不新增恢复功能或修改核心。新轮pubmedqa_bm25_lucene_rag_dev_500_02保持原入口、deepseek_flash、完整索引、k=32及全部500题，准备记录为prepared_not_executed；01的全部输出原样保留。原19项替身验收、3题真实联调及完整索引身份保持，500题闭卷61.0%／Macro-F1 0.470773继续作为对照，MIRAGE7663未运行。
+**当前任务：复盘已完成的500题公开开发对照，定位证据利用与退步案例。** 02轮499ok／1次APITimeoutError，500分母保留超时计错；Accuracy76.8%（384／500）、Macro-F1 .6165499879，对闭卷61.0%／.4707726705提升15.8个百分点／.1457773174。99题错转对、20题对转错，完整配对及输入／产物身份在results/pubmedqa_bm25_lucene_rag_dev_500_02_validation.json。原参考论文Top32覆盖498题，114题已检到且有效回答仍答错，maybe10／55；覆盖不是完整相关证据Recall。RAG499条已知用量6922387 tokens，1条未知；进程11:30.77、RSS5702844KiB、检索均值28.486ms，QA均值1344.822ms包含60.18秒超时。源码仍为用户已验收版本，模型／题库／QA及评分核心与闭卷一致；助手只读复核，无新API或排名查询。20题诊断材料results/pubmedqa_bm25_lucene_rag_dev_500_02_regressions_20.jsonl保留原题、两轮理由及参考／引用证据，尚未人工归因，不是新benchmark。01余额不足轮完整保留，不混入02成本；MIRAGE7663及证据核验／Agent／多模态尚未完成。
 
 PubMedQA开发池已由用户亲自准备并通过实际核查：固定原作者提交1cbae8e，1000专家题减官方500测试得到500开发，MIRAGE测试ID／全题库规范化题干／记录中参考PMID交集均0。读取shape=(500,4)，标签yes／no／maybe为276／169／55；已有数据加载器直接复用。真实日志／资源及数据指纹见results/pubmedqa_development_prepare_01_validation.json，没有模型成绩。原准备记录保留历史状态；PR #1已合并，一次性例外结束，本轮恢复main提交推送。
 

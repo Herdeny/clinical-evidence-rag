@@ -6,7 +6,7 @@
 
 ## 1. 当前应从哪里继续
 
-**2026-11-29当前：500题RAG第一轮已完整尝试，但147题因HTTP402余额不足失败；用户明确选择保持原配置完整重跑500题。** pubmedqa_bm25_lucene_rag_dev_500_01保存500条，353ok／147error；147条均为APIStatusError HTTP402 Insufficient Balance，首次发生在第350题，不能假设失败连续。全部500题均取回32条证据；当前Accuracy0.534、Macro-F1 0.5225698983包含失败，保留为本轮系统运行记录，不作完整响应的RAG质量结论。353项已知用量4839475输入＋60614输出=4900089 tokens，147项未知不补零；进程8:29.40、RSS5693324KiB、退出0，只表示程序完成尝试。实际JSONL500条完整，正文含U+2029，辅助读取应逐物理行迭代，不能str.splitlines误拆；核心保存无需修改。独立核验results/pubmedqa_bm25_lucene_rag_dev_500_01_validation.json保留原件指纹与失败位置。此前3题真实联调及完整索引验收保持，助手没有重跑排名查询或API。
+**2026-11-29当前：完整PubMedQA公开开发池500题BM25 RAG第二轮已完成并验收，开发集对照已取得。** pubmedqa_bm25_lucene_rag_dev_500_02保存500条，499ok／1error；唯一失败pubmedqa:25255719为APITimeoutError，等待60177.10ms，按原规则在500题分母计错，不补写或剔除。Accuracy=.768（384／500）、Macro-F1=.6165499879，对同题闭卷.61／.4707726705提升15.8个百分点／.1457773174；逐题285均对、96均错、99错转对、20对转错。题库／模型配置／成功响应指纹、QA／读取／评分／保存核心均一致，入口SHA仍bc197d236dd1da0d5878fafb42c26ab257f51b9981520e447f0fca18b3acc2a9。499条已知用量6836599输入＋85788输出=6922387 tokens，含4809308输入缓存读取，超时1条未知不补零；已知总token约为闭卷23.346倍，不推算费用。检索均值28.486ms、QA均值1344.822ms含超时，成功回答QA均值1226.921ms；完整CLI11:30.77／RSS5702844KiB／退出0。原参考论文Top1／3／5／10／32覆盖446／477／486／491／498题，仅离线按原作者PMID对照，不是完整相关证据Recall或医学支持率。114题检到参考论文且有效回答仍答错，另1题检到但超时；maybe仅10／55正确。独立报告results/pubmedqa_bm25_lucene_rag_dev_500_02_validation.json包含500题配对、混淆矩阵、原件指纹、1157处引用ID归属检查；未验医学蕴含，助手没有新增排名查询或API。01余额不足轮及成本单独保留。
 
 以下首分片、下载准备及当时容量段落保留此前检查点；当前以上方完整索引验收和下方“当前下一项”为准。
 
@@ -26,7 +26,7 @@
 
 **2026-11-28真实单查询验收通过：** medrag_pubmed_lucene_bm25_smoke_1_01在15377条首分片索引上返回3条：pubmed23n0001_9909／pubmed:19028、pubmed23n0001_2110／pubmed:4219、pubmed23n0001_6338／pubmed:12456。完整正文分别1308／1354／1329字符，与原作者记录完全一致，score为普通有限float且保持降序，源码及原索引指纹不变。加载2674.297259ms、检索23.890943ms是本次冷进程与一次查询；进程3.33s、峰值RSS948900KiB、退出0，含导入、加载、检索、保存及打印，不称平均或分位性能，不作相关性／医学支持结论。独立验收results/medrag_pubmed_lucene_bm25_smoke_1_01_validation.json，助手只读核验，没有重跑排名查询或LLM调用。
 
-**当前下一项：** 用户在API余额恢复后完整执行pubmedqa_bm25_lucene_rag_dev_500_02，保留01全部原始结果及成本，不添加失败题补跑功能，不修改核心。原入口、同一公开500题开发池、--config configs、--model-name deepseek_flash、--mode rag、--task pubmedqa、--method bm25、--index cache/indexes/medrag_pubmed/lucene_full_01、--k 32、无limit；Java堆512m／4g，模型／prompt／索引／BM25参数均保持。准备results/pubmedqa_bm25_lucene_rag_dev_500_02_preparation.json为prepared_not_executed，只替换输出编号，真实检索和API仍由用户运行。02完成后先核对全部调用状态，再与500题闭卷61.0%／Macro-F1 0.4707726705逐题比较；01失败轮成本另列，不混入02当轮统计，不以3题或353题子集替代完整结果。MIRAGE最终7663仍未运行。
+**当前下一项：** 冻结02为当前BM25 RAG开发基线，优先复盘20道对转错和参考论文已检出仍答错的案例，定位证据利用／任务标签／上下文干扰，随后再确定已有证据核验函数的增量。已从原公开开发池整理results/pubmedqa_bm25_lucene_rag_dev_500_02_regressions_20.jsonl，含原题、选项、gold、两轮理由、原参考论文排名和原证据、实际引用，review_status=not_reviewed，不自动编造医学错误原因；它是既有公开dev的诊断子集，不是新benchmark。不因一次超时重写结果或触发全量重跑；当前保留1次失败的500题成绩。暂未变更模型、prompt、K、检索器或新增运行脚本。可复现对照已写README／docs/benchmark_scope.md；后续核验、有限补查、多模态、服务化及最终MIRAGE7663仍待完成，核心由用户写、真实运行由用户执行。
 
 Qdrant仍为Dense检索的计划后端；Lucene当前作为公开BM25参照路线。Qdrant本身也支持BM25／稀疏／混合检索，不声称其只能做Dense，也不因已装Pyserini就认定长期双后端必须保留；实际Qdrant尚未安装／实测。
 
