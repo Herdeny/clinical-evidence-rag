@@ -15,8 +15,7 @@ from benchmark_eval import evaluate_beir_retrieval, evaluate_query_rewrite_retri
 from embedding_index import prepare_document_embeddings
 from embedding_adapter import build_embedding_model
 from retrieval_results_io import save_beir_results, save_qa_results
-from retrieve_bm25 import build_bm25
-from retrieve_bm25 import retrieve_bm25
+from retrieve_bm25 import build_bm25, retrieve_bm25, load_lucene_bm25, retrieve_lucene_bm25
 from retrieve_core import retrieve
 from retrieve_rrf import retrieve_rrf
 from qa_core import iter_question_answers  # 逐题产生回答记录。
@@ -191,7 +190,8 @@ def main_qa(config_dir, benchmark_path,
             *, 
             model_name, 
             mode, task=None, limit=None, run_name=None, retrieve_fn=None, retrieval_config=None, k=32,
-            method="bm25", evidence_path=None, cache_dir=None, embedding_model="bge_small"):
+            method="bm25", evidence_path=None, cache_dir=None, embedding_model="bge_small",
+            index_path=None):
     
     root = Path(__file__).resolve().parent
     run_name = run_name if run_name else f"qa_{task or 'all'}_{mode}_{model_name}"
@@ -206,96 +206,132 @@ def main_qa(config_dir, benchmark_path,
         if limit <= 0: raise ValueError("limit must be positive")  # 整数类型正确后再检查范围。
         questions_df = questions_df.iloc[:limit].copy()  # 必须赋回变量，后面的生成才会使用截取后的表。
     gold_answers = {query_id: gold_answers[query_id] for query_id in questions_df["id"]}  # 与实际选中的题目同步。
-        
-    if mode == "rag":
-        if type(k) != int: raise TypeError("k must be an integer")  # 检索条数必须是整数。
-        if k <= 0: raise ValueError("k must be positive")  # 类型正确后，再检查取值范围。
-        
-        
-        if retrieve_fn is None:
-            if evidence_path is None:  # 没有现成检索器时，必须提供语料文件。
-                raise ValueError("evidence_path is required in rag mode")  # 在创建LLM客户端前停止。
-            corpus_df = pd.read_json(evidence_path, lines=True, dtype=False)  # 路径已提供，再读取语料。
-            if corpus_df.empty: raise ValueError("Corpus_df is blank")
-            if any(key not in corpus_df.columns for key in ("id", "text", "source_id", "locator")): raise ValueError("Lack essential keys")
-            if corpus_df["id"].duplicated().any(): raise ValueError("Duplicated ID")
-            if cache_dir is None:
-                cache_dir = root / "cache" / "embeddings"
-            retrieve_fn, retrieval_config = build_retriever(  # 复用已经验收的三种检索构造。
-                method, corpus_df,  # 传入所选方法和实际证据表。
-                config_dir=config_dir,  # 使用已有模型配置目录。
-                cache_dir=cache_dir,  # 使用本次缓存目录。
-                evidence_path=evidence_path,  # 使用实际语料文件固定缓存身份。
-                embedding_model=embedding_model,  # 沿用Embedding配置选择。
-            )  # 返回的回调会交给现有批量问答函数。
-            evidence_digest = hashlib.sha256()  # 创建文件摘要计算器。
-            with evidence_path.open("rb") as stream:  # 以二进制方式读取实际语料。
-                for block in iter(lambda: stream.read(1024 * 1024), b""):  # 每次读取1MiB，读到空字节停止。
-                    evidence_digest.update(block)  # 将每块内容加入同一个摘要。
-            retrieval_config.update({
-                "evidence_path": str(evidence_path.resolve()),
-                "evidence_sha256": evidence_digest.hexdigest(),
-                "evidence_count": len(corpus_df),
-                "cache_path": str(cache_dir.resolve()),
-                "corpus_text": "text",
-            })
-        
-        if not callable(retrieve_fn):  # 无论回调来自文件构造还是外部传入，都必须可调用。
-            raise TypeError("retrieve_fn must be callable")  # 类型不符合调用要求。
-        if not isinstance(retrieval_config, dict):  # 运行配置必须能够按字典保存。
-            raise TypeError("retrieval_config must be a dictionary")  # 拒绝错误类型。
-        if not retrieval_config:  # 字典类型正确后，再检查是否为空。
-            raise ValueError("retrieval_config must not be empty")  # 避免缺少检索配置记录。
+    searcher = None
+    try:
+        if mode == "rag":
+            if type(k) != int: raise TypeError("k must be an integer")  # 检索条数必须是整数。
+            if k <= 0: raise ValueError("k must be positive")  # 类型正确后，再检查取值范围。
             
-    llm_profile = json.loads((config_dir / "llm_profiles.json").read_text(encoding="utf-8"))[model_name]
-    
-    load_dotenv(root / ".env", override=False)
-    llm = ChatDeepSeek(**llm_profile)
-    
-    records = iter_question_answers(questions_df, llm=llm, mode=mode, retrieve_fn=retrieve_fn, k=k)
-    
-    score_fn = partial(evaluate_multiple_choice, questions_df, gold_answers)
-    
-    profile_path = config_dir / "llm_profiles.json"  # 定位本次实际使用的公开模型配置文件。
-    source_files = (  # 保存影响本次生成、评分和落盘行为的源码身份。
-        "benchmark_data.py",  # 题目读取与标准答案分离。
-        "qa_core.py",  # 单题生成及批量迭代。
-        "benchmark_eval.py",  # 离线评分规则。
-        "run_benchmark_eval.py",  # 本次运行入口。
-        "retrieval_results_io.py",  # 流式保存和用量汇总。
-    )  # 源码均位于项目根目录。
+            if retrieve_fn is not None and index_path is not None: raise ValueError("Params conflicts")
+            
+            if retrieve_fn is None:
+                if index_path:
+                    if method != "bm25": raise ValueError("Unpredicted method.")
+                    if evidence_path is not None: raise ValueError("Params confilcts.")
+                    manifest_path = index_path.parent / f"{index_path.name}_manifest.json"  # 按约定找到索引旁的身份清单。
+                    manifest_bytes = manifest_path.read_bytes()  # 保留原始字节，供读取和计算SHA共用。
+                    index_manifest = json.loads(manifest_bytes)  # 将清单转换为字典。
+                    if not index_manifest["backend"] == "pyserini.lucene": raise ValueError("Unpredicted backend")
+                    if not index_manifest["index_dir_name"] == index_path.name: raise ValueError("Unpredicted index_dir_name")
+                    expected_files = {item["name"]: item["size_bytes"] for item in index_manifest["files"]}  # 从清单得到预期文件名及大小。
+                    actual_files = {path.name: path.stat().st_size for path in index_path.iterdir() if path.is_file()}  # 从实际目录得到文件名及大小。
+                    if expected_files != actual_files: raise ValueError("Non-consistent files list.")
+                    
+                    searcher = load_lucene_bm25(index_path)
+                    if searcher.num_docs != index_manifest["document_count"]: raise ValueError("Unpredicted documents.")
+                    retrieve_fn = partial(
+                        retrieve_lucene_bm25,
+                        searcher=searcher
+                    )
 
-    config = {  # 只记录公开配置和实际运行身份。
-        "benchmark_path": str(benchmark_path.resolve()),  # 题库文件绝对路径，转字符串供JSON保存。
-        "benchmark_sha256": hashlib.sha256(benchmark_path.read_bytes()).hexdigest(),  # 固定本次题库内容。
-        "config_dir": str(config_dir.resolve()),  # 实际使用的配置目录。
-        "profile_name": model_name,  # 用户选择的模型配置名称。
-        "llm_profile": llm_profile,  # 已读取的公开模型参数，不包含环境密钥。
-        "llm_profile_path": str(profile_path.resolve()),  # 模型配置文件的实际位置。
-        "llm_profile_sha256": hashlib.sha256(profile_path.read_bytes()).hexdigest(),  # 固定整份模型配置文件内容。
-        "task": task,  # 指定的子任务；None表示读取所选文件中的全部任务。
-        "limit": limit,  # 用户请求的题数上限；None表示不限制。
-        "available_count": available_count,  # 应用limit之前的可用题数。
-        "selected_count": len(questions_df),  # 实际选中的题数，不直接使用limit。
-        "query_subset_ids": questions_df["id"].tolist(),  # 保存实际参评题号及顺序。
-        "mode": mode,  # 本轮为无检索还是RAG。
-        "k": k if mode == "rag" else None,  # 无检索模式不记录虚假的检索预算。
-        "retrieval_config": retrieval_config if mode == "rag" else None,  # 保存检索器公开配置，不保存检索函数对象。
-        "source_sha256": {  # 按文件名保存各模块的内容指纹。
-            filename: hashlib.sha256((root / filename).read_bytes()).hexdigest()  # 计算当前源码文件的SHA-256。
-            for filename in source_files  # 依次处理上面列出的五个模块。
-        },  # 以后可以核对本次使用的具体实现。
-    }  # 随后将此配置交给save_qa_results。
-    
-    summary = save_qa_results(  # 保存层开始迭代records时，才会逐题触发生成。
-    records,  # 直接传生成器。
-    score_fn=score_fn,  # 全部记录保存后，再调用你的评分函数。
-    config=config,  # 保存公开配置和输入身份。
-    run_name=run_name,  # 使用前面确定的名称。
-    result_dir=root / "results",  # 沿用项目结果目录。
-)  # 返回包含metrics、generation、latency和per_query的摘要。
-    
-    return summary
+                    retrieval_config = {
+                        "retrieval_method": "bm25",
+                        "evidence_count": searcher.num_docs,
+                        "backend": "pyserini.lucene",  # 与清单中的后端名称一致，使用句点。
+                        "index_path": str(index_path.resolve()),  # 将索引绝对路径转为可保存的字符串。
+                        "index_manifest_path": str(manifest_path.resolve()),  # 记录清单文件路径。
+                        "index_manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest(),  # 对已读取的清单字节计算十六进制摘要。
+                        "index_manifest": index_manifest,
+                        "bm25": {"k1": 0.9, "b": 0.4}
+                    }
+                else:
+                    if evidence_path is None:  # 没有现成检索器时，必须提供语料文件。
+                        raise ValueError("evidence_path is required in rag mode")  # 在创建LLM客户端前停止。
+                    corpus_df = pd.read_json(evidence_path, lines=True, dtype=False)  # 路径已提供，再读取语料。
+                    if corpus_df.empty: raise ValueError("Corpus_df is blank")
+                    if any(key not in corpus_df.columns for key in ("id", "text", "source_id", "locator")): raise ValueError("Lack essential keys")
+                    if corpus_df["id"].duplicated().any(): raise ValueError("Duplicated ID")
+                    if cache_dir is None:
+                        cache_dir = root / "cache" / "embeddings"
+                    retrieve_fn, retrieval_config = build_retriever(  # 复用已经验收的三种检索构造。
+                        method, corpus_df,  # 传入所选方法和实际证据表。
+                        config_dir=config_dir,  # 使用已有模型配置目录。
+                        cache_dir=cache_dir,  # 使用本次缓存目录。
+                        evidence_path=evidence_path,  # 使用实际语料文件固定缓存身份。
+                        embedding_model=embedding_model,  # 沿用Embedding配置选择。
+                    )  # 返回的回调会交给现有批量问答函数。
+                    evidence_digest = hashlib.sha256()  # 创建文件摘要计算器。
+                    with evidence_path.open("rb") as stream:  # 以二进制方式读取实际语料。
+                        for block in iter(lambda: stream.read(1024 * 1024), b""):  # 每次读取1MiB，读到空字节停止。
+                            evidence_digest.update(block)  # 将每块内容加入同一个摘要。
+                    retrieval_config.update({
+                        "evidence_path": str(evidence_path.resolve()),
+                        "evidence_sha256": evidence_digest.hexdigest(),
+                        "evidence_count": len(corpus_df),
+                        "cache_path": str(cache_dir.resolve()),
+                        "corpus_text": "text",
+                    })
+                
+            if not callable(retrieve_fn):  # 无论回调来自文件构造还是外部传入，都必须可调用。
+                raise TypeError("retrieve_fn must be callable")  # 类型不符合调用要求。
+            if not isinstance(retrieval_config, dict):  # 运行配置必须能够按字典保存。
+                raise TypeError("retrieval_config must be a dictionary")  # 拒绝错误类型。
+            if not retrieval_config:  # 字典类型正确后，再检查是否为空。
+                raise ValueError("retrieval_config must not be empty")  # 避免缺少检索配置记录。
+                
+        llm_profile = json.loads((config_dir / "llm_profiles.json").read_text(encoding="utf-8"))[model_name]
+        
+        load_dotenv(root / ".env", override=False)
+        llm = ChatDeepSeek(**llm_profile)
+        
+        records = iter_question_answers(questions_df, llm=llm, mode=mode, retrieve_fn=retrieve_fn, k=k)
+        
+        score_fn = partial(evaluate_multiple_choice, questions_df, gold_answers)
+        
+        profile_path = config_dir / "llm_profiles.json"  # 定位本次实际使用的公开模型配置文件。
+        source_files = (  # 保存影响本次生成、评分和落盘行为的源码身份。
+            "benchmark_data.py",  # 题目读取与标准答案分离。
+            "qa_core.py",  # 单题生成及批量迭代。
+            "benchmark_eval.py",  # 离线评分规则。
+            "run_benchmark_eval.py",  # 本次运行入口。
+            "retrieval_results_io.py",  # 流式保存和用量汇总。
+            "retrieve_bm25.py"
+        )  # 源码均位于项目根目录。
+
+        config = {  # 只记录公开配置和实际运行身份。
+            "benchmark_path": str(benchmark_path.resolve()),  # 题库文件绝对路径，转字符串供JSON保存。
+            "benchmark_sha256": hashlib.sha256(benchmark_path.read_bytes()).hexdigest(),  # 固定本次题库内容。
+            "config_dir": str(config_dir.resolve()),  # 实际使用的配置目录。
+            "profile_name": model_name,  # 用户选择的模型配置名称。
+            "llm_profile": llm_profile,  # 已读取的公开模型参数，不包含环境密钥。
+            "llm_profile_path": str(profile_path.resolve()),  # 模型配置文件的实际位置。
+            "llm_profile_sha256": hashlib.sha256(profile_path.read_bytes()).hexdigest(),  # 固定整份模型配置文件内容。
+            "task": task,  # 指定的子任务；None表示读取所选文件中的全部任务。
+            "limit": limit,  # 用户请求的题数上限；None表示不限制。
+            "available_count": available_count,  # 应用limit之前的可用题数。
+            "selected_count": len(questions_df),  # 实际选中的题数，不直接使用limit。
+            "query_subset_ids": questions_df["id"].tolist(),  # 保存实际参评题号及顺序。
+            "mode": mode,  # 本轮为无检索还是RAG。
+            "k": k if mode == "rag" else None,  # 无检索模式不记录虚假的检索预算。
+            "retrieval_config": retrieval_config if mode == "rag" else None,  # 保存检索器公开配置，不保存检索函数对象。
+            "source_sha256": {  # 按文件名保存各模块的内容指纹。
+                filename: hashlib.sha256((root / filename).read_bytes()).hexdigest()  # 计算当前源码文件的SHA-256。
+                for filename in source_files  # 依次处理上面列出的五个模块。
+            },  # 以后可以核对本次使用的具体实现。
+        }  # 随后将此配置交给save_qa_results。
+        
+        summary = save_qa_results(  # 保存层开始迭代records时，才会逐题触发生成。
+        records,  # 直接传生成器。
+        score_fn=score_fn,  # 全部记录保存后，再调用你的评分函数。
+        config=config,  # 保存公开配置和输入身份。
+        run_name=run_name,  # 使用前面确定的名称。
+        result_dir=root / "results",  # 沿用项目结果目录。
+    )  # 返回包含metrics、generation、latency和per_query的摘要。
+        
+        return summary
+    finally:
+        if searcher is not None:
+            searcher.close()
 
 if __name__ == "__main__":
     root = Path(__file__).resolve().parent
@@ -318,6 +354,8 @@ if __name__ == "__main__":
     
     parser.add_argument("--evidences", type=Path, default=None)  # 指定RAG实际检索的证据文件。
     parser.add_argument("--k", type=int, default=32)  # 指定每题送入生成阶段的检索条数。
+    parser.add_argument("--index", type=Path, default=None)
+    
                             
     args = parser.parse_args()
 
@@ -329,6 +367,7 @@ if __name__ == "__main__":
     split = args.split
     rewrite_results_path = args.rewrite_results
     run_name = args.run_name
+    index_path = args.index
     
     benchmark = args.benchmark
     model_name = args.model_name
@@ -350,7 +389,8 @@ if __name__ == "__main__":
                     evidence_path=args.evidences,
                     cache_dir=cache_dir,
                     embedding_model=embedding_model,
-                    k=args.k
+                    k=args.k,
+                    index_path=index_path
                 )  # 返回评分、用量、耗时及逐题评分。
         print(json.dumps({key: summary[key] for key in ("metrics", "generation", "latency")}, ensure_ascii=False, indent=2))  # 显示QA评分、用量和耗时，逐题详情保存在文件中。
         
