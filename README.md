@@ -21,7 +21,7 @@
 
 ---
 
-> **当前阶段 · 2026-11-29**：MedRAG/PubMed固定快照的1,166个原分片已全部下载并通过逐文件大小与SHA-256校验，共65.20 GiB；完整Lucene索引待构建。已完成NFCorpus检索、重排与324题改写对照；公开PubMedQA开发池500题无检索Accuracy为61.0%、Macro-F1为0.4708，完整语料RAG对照待完成。自建v3语料与合成CT评测已停用。LangGraph、报告OCR及服务化仍待完成。
+> **当前阶段 · 2026-11-29**：MedRAG/PubMed全部1,166个原分片已下载并通过逐文件校验，完整Lucene索引实际入库23,898,701条；索引文档数与全部非空分片首末共2,330条原记录回读已验收。下一步将磁盘索引接入原QA入口。NFCorpus检索、重排与324题改写对照已完成；公开PubMedQA开发池500题无检索Accuracy为61.0%、Macro-F1为0.4708，完整语料RAG对照待完成。自建v3语料与合成CT评测已停用，LangGraph、报告OCR及服务化仍待完成。
 
 <a id="overview"></a>
 
@@ -84,7 +84,7 @@ flowchart TD
 | 层次 | 当前使用 | 计划接入 |
 |:---|:---|:---|
 | 数据解析 | requests、BeautifulSoup、pypdf、XML 解析、JSONL | 报告 OCR／视觉模型，工具经样本对比后确定 |
-| 检索与排序 | NumPy、rank-bm25、Pyserini／Lucene首分片索引及检索；LangChain HuggingFaceEmbeddings 接入 BGE／Qwen3 | 完整PubMed磁盘索引；Qdrant 索引与来源、地区、场景等元数据过滤 |
+| 检索与排序 | NumPy、rank-bm25、Pyserini／Lucene完整PubMed索引及首分片查询验证；LangChain HuggingFaceEmbeddings 接入 BGE／Qwen3 | 完整PubMed检索接入QA；Qdrant 索引与来源、地区、场景等元数据过滤 |
 | LLM | LangChain、DeepSeek、Pydantic 结构化输出 | LangGraph 证据评估、追问、定向补查与停止 |
 | 运行与交付 | Python CLI、文件缓存、逐题 JSONL／JSON 记录 | FastAPI、SQLite 评测记录、Docker 单实例 |
 
@@ -221,9 +221,9 @@ Qwen3 8B 重排相对原 Dense 的 nDCG@10 提升 **6.22%（相对值）**；4B 
 
 ### 公开检索语料：MedRAG/PubMed
 
-资料来源为美国国家医学图书馆（NLM）的PubMed，经MedRAG作者整理为固定PubMed23系列快照，不表示NLM对本项目背书。已完整实收[作者提交33da359](https://huggingface.co/datasets/MedRAG/pubmed/commit/33da3593d5756bc04c8909f170003c0b14197957)的1,166个原分片，共70,007,692,549字节（65.20 GiB），逐文件大小和SHA-256全部符合固定清单；包含作者原有的一个空分片。成功轮次medrag_pubmed_full_download_02的下载与校验进程耗时49:08.29、峰值RSS约1.85 GiB、退出0。助手另行核对完整配置、实收清单及当前文件集合与大小，没有重复扫描70GB正文。23,898,701条仍为发布方声明，完整实际记录数待建库核对。[数据配置](configs/corpus_profiles.json)保存原文件身份，不包含正文。
+资料来源为美国国家医学图书馆（NLM）的PubMed，经MedRAG作者整理为固定PubMed23系列快照，不表示NLM对本项目背书。已完整实收[作者提交33da359](https://huggingface.co/datasets/MedRAG/pubmed/commit/33da3593d5756bc04c8909f170003c0b14197957)的1,166个原分片，共70,007,692,549字节（65.20 GiB），逐文件大小和SHA-256均符合固定清单，包含作者原有的一个空分片。下载与校验进程耗时49:08.29、峰值RSS约1.85 GiB、退出0。完整索引实际文档数已核实为23,898,701，与发布方声明一致；这不等于对原始JSON的全部ID做过唯一性复核。[数据配置](configs/corpus_profiles.json)只保存原文件身份，不包含正文。
 
-大库BM25采用Pyserini／Lucene磁盘索引，原始id／contents直接入库，检索时映射统一证据字段。Pyserini1.3.0已安装且JVM接口导入成功，原有314个包的版本保持一致；首分片15377条已建索引，全部原记录回读与源JSONL一致；建库进程1.59秒，索引文件合计15,056,284字节。索引加载及五字段检索适配器已实现；首分片单查询已实测，3条完整原文及来源回查一致，单次检索23.89ms。下一步由用户构建完整索引，再复用原QA入口进行500题开发集RAG对照；完整库性能尚未实测。[容量及接入记录](docs/benchmark_scope.md#pubmed固定快照容量与当前下载任务)区分实收数据、理论向量占用和未完成的实测。
+大库BM25采用Pyserini1.3.0／Lucene，直接索引作者id／contents并以storeRaw保留原记录；原有314个包版本保持一致。用户完整建库实际入库23,898,701条，不可索引／空文档／跳过／错误均0；8个建库线程、Java最大堆16 GiB、4096 MiB缓冲，建库进程6:33.94、峰值RSS10.40 GiB、退出0。Lucene原文件合计30,722,707,723字节（28.61 GiB）。助手只读核对索引文档数，并检查全部1,165个非空分片的首末共2,330条完整原记录回读一致，记录原索引文件指纹；不是全库逐条回读或质量评测。索引加载及五字段检索适配器此前已通过首分片真实查询，下一步复用原QA入口进行完整语料的500题RAG开发对照。[容量及接入记录](docs/benchmark_scope.md#pubmed固定快照容量与当前下载任务)保留实测范围和后续任务。
 
 ### 公开评测基准
 

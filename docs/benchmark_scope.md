@@ -12,7 +12,7 @@
 
 | 作者发布语料 | 发布页规模 | 核查与决定 |
 | --- | --- | --- |
-| [MedRAG/PubMed](https://huggingface.co/datasets/MedRAG/pubmed) | 23898701个标题／摘要片段；仓库约70GB | 全部1166分片已实收且逐文件校验通过，65.20GiB；完整实际记录数及索引待核对。含PMID；HF约221万行预览不能当完整规模 |
+| [MedRAG/PubMed](https://huggingface.co/datasets/MedRAG/pubmed) | 23898701个标题／摘要片段；仓库约70GB | 全部1166分片实收且校验通过，完整索引实际文档数23898701；跨全部非空分片的2330条边界原记录回读通过，QA效果待实测 |
 | [MedRAG/Textbooks](https://huggingface.co/datasets/MedRAG/textbooks) | 18部教材、125847段、约212MB | 已有作者切块；卡片未声明明确数据许可，暂不默认采用。原MedQA仓库MIT不能独自证明第三方教材全部权利 |
 | [MedRAG/StatPearls](https://huggingface.co/datasets/MedRAG/statpearls) | 作者描述301202段 | 页面明确不分发正文，HF无正文数据，不能当成可直接下载的现成301k语料 |
 
@@ -52,7 +52,7 @@ PubMed数据身份已固定，全部原分片现已实收并通过逐文件校�
 
 2026-11-28真实单查询验收通过：用户的medrag_pubmed_lucene_bm25_smoke_1_01按统一retrieve_fn(query,k)在15377条首分片上查询lung cancer screening、k=3，返回3个唯一原ID；完整正文及PMID／定位均与作者原JSONL一致，原索引与源码不变。加载2674.30ms、检索23.89ms，进程3.33s、RSS948900KiB、退出0；这是一次观测，没有相关性标签，不计算Recall或医学支持率。验收results/medrag_pubmed_lucene_bm25_smoke_1_01_validation.json，旧preparation状态保留。
 
-2026-11-29完整下载验收通过：medrag_pubmed_full_download_02实际实收1166分片／70007692549字节，逐文件SHA和大小均通过，合法空分片保留；进程49:08.29、峰值RSS1935276KiB、退出0，资源包括下载及所有文件字节校验，不包括解析／建库。助手核对全部固定配置与实收清单指纹、路径、大小及当前本地文件集合和大小，没有重复70GB内容扫描；验收results/medrag_pubmed_full_download_02_validation.json明确范围。01轮元数据API TLS EOF退出1，保留失败日志；未确立具体网络根因，不把失败成本并入成功轮。实收manifest的actual_record_count仍为null，23898701仍为发布方声明。下一步用户运行medrag_pubmed_full_index_01：直接使用原raw/chunk，输出cache/indexes/medrag_pubmed/lucene_full_01，8个建库线程、Java堆初始2g／最大16g、memoryBuffer=4096、en／porter／storeRaw；分析设置与首分片保持。当前32个在线CPU、可用内存约109GiB、可用磁盘约404GiB；线程及内存是本轮资源设置，未宣称最优。准备results/medrag_pubmed_full_index_01_preparation.json只通过语法与已安装CLI参数核对，尚未执行建库。建库日志／文档数及原记录回读通过后，再复用原QA入口运行500题RAG开发对照；MIRAGE7663最终对标仍未运行。
+2026-11-29完整下载与索引均已验收：full_download_02实收1166原分片／70007692549字节，逐文件大小与SHA通过，合法空分片保留；下载加校验49:08.29／RSS1935276KiB／退出0。full_index_01直接使用原raw/chunk，8线程、Java堆2g／16g、memoryBuffer=4096、en／porter／storeRaw，实际indexed23898701，unindexable／empty／skipped／errors均0；LuceneSearcher.num_docs一致，与发布方声明相符。建库6:33.94／RSS10906608KiB／退出0，资源仅计建库进程；158个Lucene原文件共30722707723字节（28.61275GiB），分配空间30723182592字节，29G是终端舍入值。助手只读检查1165非空分片各首末原记录，2330条与storeRaw五字段和值完全相同，记录全部原索引文件SHA；不称全库逐条回读／ID唯一性验证或相关性成绩。验收results/medrag_pubmed_full_index_01_validation.json；旧准备、失败日志和用户原件保持。运行清单cache/indexes/medrag_pubmed/lucene_full_01_manifest.json另存来源版本、引擎及分析设置、文档数及每文件身份，位于索引旁，不修改Lucene原文件。下一步由用户在原main_qa和CLI增加index_path／--index，读取清单并绑定现有Lucene回调，由入口关闭自有搜索器，保留原小库三方法和闭卷跳过逻辑，不新增入口脚本；500题RAG与MIRAGE7663最终对照仍未运行。
 
 ## 2026-11-26：仅使用可核查的公开benchmark
 
