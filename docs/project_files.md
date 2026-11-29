@@ -1,6 +1,6 @@
 # 现在应该看哪些文件
 
-**当前任务：复盘已完成的500题公开开发对照，定位证据利用与退步案例。** 02轮499ok／1次APITimeoutError，500分母保留超时计错；Accuracy76.8%（384／500）、Macro-F1 .6165499879，对闭卷61.0%／.4707726705提升15.8个百分点／.1457773174。99题错转对、20题对转错，完整配对及输入／产物身份在results/pubmedqa_bm25_lucene_rag_dev_500_02_validation.json。原参考论文Top32覆盖498题，114题已检到且有效回答仍答错，maybe10／55；覆盖不是完整相关证据Recall。RAG499条已知用量6922387 tokens，1条未知；进程11:30.77、RSS5702844KiB、检索均值28.486ms，QA均值1344.822ms包含60.18秒超时。源码仍为用户已验收版本，模型／题库／QA及评分核心与闭卷一致；助手只读复核，无新API或排名查询。20题诊断材料results/pubmedqa_bm25_lucene_rag_dev_500_02_regressions_20.jsonl保留原题、两轮理由及参考／引用证据，尚未人工归因，不是新benchmark。01余额不足轮完整保留，不混入02成本；MIRAGE7663及证据核验／Agent／多模态尚未完成。
+**当前用户任务：在原evidence_review.py增加回答后审查函数，尚未实现。** 20道退步题已离线初读，结果在results/pubmedqa_bm25_lucene_rag_dev_500_02_regressions_20_review.json；全部本地gold与原ori_pqal一致，官方76.8%评分保持。笔记只是助手初步线索，包含跨研究条件串用、选项／谓词错位、确定程度外推、题意／标签张力及一次API超时，不是医生标注或新benchmark。新增EvidenceQuote、AnswerReview及review_answer(query,options,answer,hits,*,llm)，原review_evidence及QA基线不改；五字段审查与七字段运行返回约定见PROJECT_CONTEXT.md第1节。精确原句校验建立来源链接，不代表已证明医学蕴含；不向运行时输入gold或官方LONG_ANSWER，不自动改答案或补查。仅借鉴Self-RAG核验维度，原版反思token训练未实现；用户写核心，助手验收后再由用户运行真实API。完整500题基线、01余额失败轮及全部原件继续保留。
 
 PubMedQA开发池已由用户亲自准备并通过实际核查：固定原作者提交1cbae8e，1000专家题减官方500测试得到500开发，MIRAGE测试ID／全题库规范化题干／记录中参考PMID交集均0。读取shape=(500,4)，标签yes／no／maybe为276／169／55；已有数据加载器直接复用。真实日志／资源及数据指纹见results/pubmedqa_development_prepare_01_validation.json，没有模型成绩。原准备记录保留历史状态；PR #1已合并，一次性例外结束，本轮恢复main提交推送。
 
