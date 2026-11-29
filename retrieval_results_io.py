@@ -26,16 +26,15 @@ def _sha256_file(path):
     return digest.hexdigest()
 
 
-def save_qa_results(records, *, score_fn, config, run_name, result_dir):  # 边迭代边保存QA记录，再调用用户提供的离线评分函数。
+def _save_streamed_results(records, *, summarize_fn, config, run_name, result_dir):  # 供QA与审查共用逐题保存、输出保护和运行状态记录。
     import os  # 原子替换本轮自己创建的运行状态文件。
     import tempfile  # 临时状态文件仍放在本轮结果目录。
-    from statistics import mean, median  # 汇总实际记录的阶段耗时。
     if not isinstance(run_name, str):  # 区分前缀的类型错误。
         raise TypeError("run_name must be a string")  # 不强行转换用户输入。
     if not run_name.strip() or Path(run_name).name != run_name or run_name in (".", ".."):  # 前缀应是单个非空文件名。
         raise ValueError("run_name must be a nonempty filename prefix")  # 不让文件写到结果目录以外。
-    if not callable(score_fn):  # 评分由调用者传入，而不是在保存层另写规则。
-        raise TypeError("score_fn must be callable")  # 在消费生成器之前拒绝错误配置。
+    if not callable(summarize_fn):  # 每类任务提供自己的摘要函数。
+        raise TypeError("summarize_fn must be callable")  # 在消费生成器之前拒绝错误配置。
     if not isinstance(config, dict):  # 运行配置应是公开参数字典。
         raise TypeError("config must be a dictionary")  # 不读取环境变量或密钥。
     config_copy = json.loads(json.dumps(config, ensure_ascii=False, allow_nan=False))  # 先确认配置可保存，同时避免改动原配置。
@@ -60,7 +59,7 @@ def save_qa_results(records, *, score_fn, config, run_name, result_dir):  # 边�
         finally:  # 成功或失败都只清理自己的临时文件。
             if temporary_path is not None:  # 尚未创建时不做删除操作。
                 temporary_path.unlink(missing_ok=True)  # 替换成功后原临时路径已经不存在。
-    saved = []  # 保留已经写入的记录，交给现有离线评分函数。
+    saved = []  # 保留已经写入的记录，交给相应任务摘要函数。
     try:  # 失败时保留已生成的结果，并继续向外抛出原异常。
         with paths["results"].open("x", encoding="utf-8") as stream:  # 原始逐题输出独占创建，不截断旧文件。
             for record in records:  # 每次取值会拉动调用者的生成器，模型仍由其核心执行。
@@ -68,6 +67,27 @@ def save_qa_results(records, *, score_fn, config, run_name, result_dir):  # 边�
                 stream.write(line)  # 每次只追加当前一题。
                 stream.flush()  # 收到一题就交给文件系统，不等全部问题结束。
                 saved.append(record)  # 只有写入完成的记录才计入已保存数量。
+        summary = summarize_fn(saved)  # 由调用方生成本类任务摘要，共用后续文件输出。
+        payload = json.dumps(summary, ensure_ascii=False, indent=2, allow_nan=False) + "\n"  # 完成全部序列化后才创建完成摘要。
+        with paths["summary"].open("x", encoding="utf-8") as stream:  # 未完成的运行不会提前生成完整成绩文件。
+            stream.write(payload)  # 保存调用方生成的完整摘要。
+        run.update(status="completed", saved_count=len(saved), output_sha256={kind: _sha256_file(paths[kind]) for kind in ("results", "summary")})  # 只在迭代、摘要及文件写入均完成后标记完成。
+        update_run()  # 写下完成状态和产物指纹。
+        return summary  # 返回与摘要文件完全一致的对象。
+    except BaseException as exc:  # 此处只记录运行状态，不把核心异常改成成功或其他异常。
+        run.update(status="interrupted" if isinstance(exc, (KeyboardInterrupt, SystemExit)) else "failed", saved_count=len(saved), error={"type": type(exc).__name__, "message": str(exc)})  # 明确区分中断与失败。
+        try:  # 尽力记录状态，但不能遮蔽最初的异常。
+            update_run()  # 已写入的JSONL始终保留。
+        except Exception:  # 磁盘等故障可能同时阻止状态更新。
+            pass  # 保留最初异常；旧的running状态和原始结果仍可回查。
+        raise  # 向调用者原样抛出异常，不删除已付费得到的响应。
+
+
+def save_qa_results(records, *, score_fn, config, run_name, result_dir):  # 保留原QA保存接口和评分口径。
+    from statistics import mean, median  # 汇总原QA阶段的实际耗时。
+    if not callable(score_fn):  # 原QA仍要求调用者提供评分函数。
+        raise TypeError("score_fn must be callable")  # 在消费生成器前拒绝类型错误。
+    def summarize(saved):  # 只为已经写入的QA记录生成摘要。
         eval_df, metrics = score_fn(saved)  # 生成结束后复用用户评分，不在保存层计算另一套正确性。
         token_fields = ("input_tokens", "output_tokens", "total_tokens")  # 沿用原有用量汇总口径。
         known_usage = []  # 完整已知用量才参与总数求和。
@@ -89,19 +109,53 @@ def save_qa_results(records, *, score_fn, config, run_name, result_dir):  # 边�
             values = [float(record[field]) for record in saved if record.get(field) is not None]  # 跳过未执行的检索阶段。
             latency[field] = {"count": len(values), "mean": mean(values) if values else None, "median": median(values) if values else None}  # 全未执行时不伪造零耗时。
         summary = {"metrics": metrics, "generation": generation, "latency": latency, "per_query": eval_df.to_dict(orient="records")}  # 评分表保存在摘要中，不覆盖原始输出。
-        payload = json.dumps(summary, ensure_ascii=False, indent=2, allow_nan=False) + "\n"  # 完成全部序列化后才创建完成摘要。
-        with paths["summary"].open("x", encoding="utf-8") as stream:  # 未完成的运行不会提前生成完整成绩文件。
-            stream.write(payload)  # 保存指标、用量和逐题评分。
-        run.update(status="completed", saved_count=len(saved), output_sha256={kind: _sha256_file(paths[kind]) for kind in ("results", "summary")})  # 只在生成与评分都完成后标记完成。
-        update_run()  # 写下完成状态和产物指纹。
-        return summary  # 返回与摘要文件完全一致的对象。
-    except BaseException as exc:  # 此处只记录运行状态，不把核心异常改成成功或其他异常。
-        run.update(status="interrupted" if isinstance(exc, (KeyboardInterrupt, SystemExit)) else "failed", saved_count=len(saved), error={"type": type(exc).__name__, "message": str(exc)})  # 明确区分中断与失败。
-        try:  # 尽力记录状态，但不能遮蔽最初的异常。
-            update_run()  # 已写入的JSONL始终保留。
-        except Exception:  # 磁盘等故障可能同时阻止状态更新。
-            pass  # 保留最初异常；旧的running状态和原始结果仍可回查。
-        raise  # 向调用者原样抛出异常，不删除已付费得到的响应。
+        return summary  # 将原QA摘要交给共同保存流程。
+    return _save_streamed_results(records, summarize_fn=summarize, config=config, run_name=run_name, result_dir=result_dir)  # 复用逐题写入与运行状态管理。
+
+
+def save_answer_review_results(records, *, config, run_name, result_dir):  # 保存批量回答审查，不对原答案重新评分。
+    from statistics import mean, median  # 汇总实际执行的审查耗时。
+    def summarize(saved):  # 只统计已经保存的逐题审查记录。
+        skipped = [record for record in saved if record["skip_reason"] is not None]  # 原回答失败的题没有执行审查。
+        attempted = [record for record in saved if record["skip_reason"] is None]  # 只将执行过审查的题纳入调用统计。
+        for record in skipped:  # 核对跳过记录与未执行语义一致。
+            if record["result"] is not None or record["review_latency_ms"] is not None:  # 跳过题不能带有审查结果或调用耗时。
+                raise ValueError("skipped review must have no result or latency")  # 不将矛盾记录统计成成功。
+        for record in attempted:  # 已执行题必须有单题审查状态。
+            if record["result"]["status"] not in ("ok", "error"):  # 不默默忽略无法解释的状态。
+                raise ValueError("invalid answer review status")  # 保留已有状态取值约定。
+        usable = [record["result"]["review"] for record in attempted if record["result"]["status"] == "ok"]  # 只有校验通过的审查参与诊断分布统计。
+        ok_count = len(usable)  # 表示审查输出可用，不表示医学判断正确。
+        error_count = len(attempted) - ok_count  # 接口、解析和引用错误均保留。
+        review = {  # 汇总输入、跳过和可用审查的诊断分布。
+            "query_count": len(saved),  # 包括原回答失败的跳过题。
+            "reviewed_count": len(attempted),  # 实际执行审查的题数。
+            "skipped_count": len(skipped),  # 没有调用审查的题数。
+            "ok_count": ok_count,  # 格式和引用校验通过数。
+            "error_count": error_count,  # 审查调用或输出校验失败数。
+            "answer_reason_consistency": {"consistent": sum(item["answer_reason_consistent"] is True for item in usable), "inconsistent": sum(item["answer_reason_consistent"] is False for item in usable), "uncertain": sum(item["answer_reason_consistent"] is None for item in usable)},  # 三类诊断均保留，False不是调用失败。
+            "evidence_support": {value: sum(item["evidence_support"] == value for item in usable) for value in ("supported", "partial", "unsupported", "conflicting", "uncertain")},  # 这是模型判断分布，不是医学支持率真值。
+            "quote_count": sum(len(item["evidence_quotes"]) for item in usable),  # 统计已通过单题定位校验的引用条数。
+        }  # 不输出准确率或修改原基线分数。
+        token_fields = ("input_tokens", "output_tokens", "total_tokens")  # 沿用项目已有用量字段。
+        known_usage = []  # 仅完整已知的实际调用用量参加求和。
+        for record in attempted:  # 原失败跳过题不计作未知用量调用。
+            usage = record["result"].get("usage_metadata")  # 失败审查也可能有真实已知用量。
+            if isinstance(usage, dict) and all(type(usage.get(key)) is int and usage[key] >= 0 for key in token_fields):  # 口径与原QA一致。
+                known_usage.append(usage)  # 保留解析失败但已知的成本。
+        generation = {  # 单独记录真正执行过的审查调用。
+            "query_count": len(attempted),  # 此处统计调用题数，与review中的全部输入数区分。
+            "ok_count": ok_count,  # 调用和输出校验成功数。
+            "error_count": error_count,  # 调用或输出校验失败数。
+            "usage_known_count": len(known_usage),  # 完整已知用量的调用数。
+            "usage_unknown_count": len(attempted) - len(known_usage),  # 跳过题不在分母中。
+            "known_token_totals": {key: sum(usage[key] for usage in known_usage) if known_usage else None for key in token_fields},  # 全未知或未调用时保持None。
+            "usage_scope": "Complete usage records only; includes errors with known usage; excludes unknown or partial usage and skipped reviews.",  # 明确统计范围。
+        }  # 不推算接口未返回的token或费用。
+        values = [float(record["review_latency_ms"]) for record in attempted if record["review_latency_ms"] is not None]  # 只汇总执行过的审查耗时。
+        latency = {"review_latency_ms": {"count": len(values), "mean": mean(values) if values else None, "median": median(values) if values else None}}  # 未执行审查时保持空统计。
+        return {"review": review, "generation": generation, "latency": latency}  # 不调用答案评分或读取gold。
+    return _save_streamed_results(records, summarize_fn=summarize, config=config, run_name=run_name, result_dir=result_dir)  # 共用逐题写入、防覆盖及中断保存。
 
 
 # 按实际检索方法验证运行元数据，同时兼容旧的顶层配置。

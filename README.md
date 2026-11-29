@@ -49,7 +49,7 @@
 | **固定候选重排** | 在相同 Dense Top-100 上比较 Qwen3 4B／8B 与 BGE，保留原排名和候选身份 | [重排核心](rerank_core.py) · [候选加载](frozen_candidates_io.py) |
 | **可选查询改写** | LangChain＋DeepSeek 结构化输出；BM25、Dense、RRF 共用原问题／改写对照入口 | [改写核心](query_rewrite.py) · [统一评测入口](run_benchmark_eval.py) |
 | **单轮证据评估** | 结构化记录病例与证据缺口；18 项假响应检查及 3 题真实联调完成，语义错误继续保留与诊断 | [评估核心](evidence_review.py) · [联调记录](docs/medical_v3_bm25_baseline.md) |
-| **回答后证据审查** | 选项／理由自洽与证据支持分开；单题33项、批量迭代9项本地检查通过；一次真实审查的4条原句回查一致，批量语义表现与修订收益待验证 | [审查核心](evidence_review.py) · [复盘记录](docs/benchmark_scope.md#pubmedqa-bm25-rag-dev) |
+| **回答后证据审查** | 选项／理由自洽与证据支持分开；单题33项、批量迭代9项、保存10项本地检查通过；一次真实审查的4条原句回查一致，批量入口接入及语义表现待验证 | [审查核心](evidence_review.py) · [复盘记录](docs/benchmark_scope.md#pubmedqa-bm25-rag-dev) |
 | **向量缓存与恢复** | 按数据及模型配置识别缓存，分批提交，支持中断后继续编码 | [编码编排](embedding_index.py) · [缓存 I/O](embedding_cache_io.py) |
 | **可回查的离线实验** | 保存逐题排名、原始问题、配置、指标、用量及运行记录，分别分析漏检与排序变化 | [评测核心](benchmark_eval.py) · [实测报告](docs/nfcorpus_retrieval_baselines.md) |
 
