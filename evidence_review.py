@@ -1,4 +1,7 @@
 import json
+from time import perf_counter  # 测量每次审查调用的耗时。
+from tqdm import tqdm  # 显示逐题处理进度。
+from openai import APIError  # 捕获模型接口错误，沿用现有批量问答的方式。
 from pydantic import BaseModel, Field
 from typing import Literal
 from langchain_core.prompts import ChatPromptTemplate
@@ -135,6 +138,50 @@ def review_answer(query, options, answer, hits, *, llm):
     results["status"] = "ok"  # 表示审查结果的格式和引用校验通过。
     results["review"] = schema_response.model_dump()  # 把Pydantic审查对象转换成普通字典。
     return results  # 返回完整结果，避免函数隐式返回None。
+    
+def iter_answer_reviews(answer_records, *, llm):  # 接收原回答记录，逐题产出审查记录。
+    for record in tqdm(answer_records, desc="审查回答"):
+        original_result = record["result"]
+        review_result = None
+        skip_reason=None
+        review_latency_ms=None
+        
+        if original_result["status"] == "error":
+            skip_reason="original_answer_error"
+        
+        elif original_result["status"] == "ok":
+            review_start = perf_counter()
+            try:
+                review_result = review_answer(original_result["original_query"], record["options"], original_result["answer"], record["hits"], llm=llm)
+            except APIError as exc:
+                review_result = {
+                    "original_query": original_result["original_query"],
+                    "original_answer": original_result["answer"],
+                    "status": "error",
+                    "review": None, 
+                    "usage_metadata": None,
+                    "response_metadata": None,
+                    "error": f"{type(exc).__name__}:{exc}"
+                }
+            finally:
+                review_latency_ms = (perf_counter() - review_start) * 1000 
+        
+        else: raise ValueError("Invalid result status.")
+        
+        yield {  # 每条原回答对应一条输出记录。
+                "query_id": record["query_id"],  # 保留题目ID，供后续关联原回答。
+                "task": record["task"],  # 保留所属任务。
+                "original_answer_status": original_result["status"],  # 记录原回答是否成功。
+                "skip_reason": skip_reason,  # 正常执行时为None，跳过时记录原因。
+                "review_latency_ms": review_latency_ms,  # 未执行审查时为None。
+                "result": review_result,  # 完整审查结果；跳过时为None。
+            }  # 下一轮继续处理下一条原回答。
+        
+        
+    
+    
+    
+    
     
 def review_evidence(query, hits, *, llm):
     is_nonempty_str = lambda x: type(x) == str and x.strip()

@@ -1,6 +1,6 @@
 # 现在应该看哪些文件
 
-**当前用户任务：在原evidence_review.py增加iter_answer_reviews(answer_records,*,llm)。** 单题review_answer已通过33项本地检查及真实11888773联调：status=ok、自洽判断false、证据支持partial；4条原句与同篇原作者PubMed记录精确匹配，原答案A保持，输入13344＋输出579=13923 tokens，函数3626.443ms／完整进程4.26s。独立核验results/pubmedqa_answer_review_smoke_1_01_validation.json，不把单例当语义准确率或修订收益。新生成器将逐条审查已有结果，复用单题函数、原QA迭代器的tqdm／计时／APIError模式；原error题保留跳过记录不发API，API错误与引用错误保留，每题yield一条，不检索／重新生成／写文件。外层六字段和精确输入映射见PROJECT_CONTEXT.md当前任务，后续在原I/O及入口增量接入，不新增Python运行脚本。
+**当前阶段：iter_answer_reviews已由用户实现并通过9项本地假调用检查。** 位于原evidence_review.py，逐条处理既有回答，保留原失败跳过、接口错误、单题引用错误及各自用量；finally只计时，原单题函数与schema不变。验收results/answer_review_iterator_validation_01.json，仅软件检查，没有批量模型成绩。单题真实审查及4条原句定位结论保留。下一项由助手在原retrieval_results_io.py补保存，再由用户在原run_benchmark_eval.py接入既有回答文件；不新增运行脚本，不重新检索或生成原回答。
 
 PubMedQA开发池已由用户亲自准备并通过实际核查：固定原作者提交1cbae8e，1000专家题减官方500测试得到500开发，MIRAGE测试ID／全题库规范化题干／记录中参考PMID交集均0。读取shape=(500,4)，标签yes／no／maybe为276／169／55；已有数据加载器直接复用。真实日志／资源及数据指纹见results/pubmedqa_development_prepare_01_validation.json，没有模型成绩。原准备记录保留历史状态；PR #1已合并，一次性例外结束，本轮恢复main提交推送。
 
