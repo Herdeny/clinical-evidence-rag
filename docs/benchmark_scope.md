@@ -12,21 +12,21 @@
 
 | 作者发布语料 | 发布页规模 | 核查与决定 |
 | --- | --- | --- |
-| [MedRAG/PubMed](https://huggingface.co/datasets/MedRAG/pubmed) | 23898701个标题／摘要片段；仓库约70GB | 已锁定1166分片，实收首分片15377条；完整记录数仍待复验。含PMID；HF约221万行预览不能当完整规模 |
+| [MedRAG/PubMed](https://huggingface.co/datasets/MedRAG/pubmed) | 23898701个标题／摘要片段；仓库约70GB | 全部1166分片已实收且逐文件校验通过，65.20GiB；完整实际记录数及索引待核对。含PMID；HF约221万行预览不能当完整规模 |
 | [MedRAG/Textbooks](https://huggingface.co/datasets/MedRAG/textbooks) | 18部教材、125847段、约212MB | 已有作者切块；卡片未声明明确数据许可，暂不默认采用。原MedQA仓库MIT不能独自证明第三方教材全部权利 |
 | [MedRAG/StatPearls](https://huggingface.co/datasets/MedRAG/statpearls) | 作者描述301202段 | 页面明确不分发正文，HF无正文数据，不能当成可直接下载的现成301k语料 |
 
-PubMed数据身份已固定，当前只实收首分片；其他两候选未采用，也不声明无条件商业／再分发许可。[NCBI政策](https://www.ncbi.nlm.nih.gov/home/about/policies/)指出PubMed摘要可能受出版社或作者版权保护；[官方数据下载页](https://pubmed.ncbi.nlm.nih.gov/download/)给出使用条件与下载入口。公开可访问不等于所有内容属于公有领域，不将第三方语料包直接提交GitHub。
+PubMed数据身份已固定，全部原分片现已实收并通过逐文件校验；其他两候选未采用，也不声明无条件商业／再分发许可。[NCBI政策](https://www.ncbi.nlm.nih.gov/home/about/policies/)指出PubMed摘要可能受出版社或作者版权保护；[官方数据下载页](https://pubmed.ncbi.nlm.nih.gov/download/)给出使用条件与下载入口。公开可访问不等于所有内容属于公有领域，不将第三方语料包直接提交GitHub。
 
 当前进入固定分片下载与磁盘索引验证。适配只映射既有id、contents、PMID等字段，保留原文、原始ID与快照身份，不生成医学内容或根据gold筛语料；实际接入后独立复核数量与指纹。
 
 ### PubMed固定快照、容量与当前下载任务
 
-作者提交固定为[33da3593d5756bc04c8909f170003c0b14197957](https://huggingface.co/datasets/MedRAG/pubmed/commit/33da3593d5756bc04c8909f170003c0b14197957)，提交于2024-02-27，文件名为PubMed23系列；不称其为当前最新PubMed资料。公开API按该提交核实全部1166个分片，总70007692549字节。完整文件配置在[corpus_profiles.json](../configs/corpus_profiles.json)，清单SHA-256=1a13edbc7993987a5610040ebba0747d6ad15558591c88ffe338362d6031b419；每文件记录原路径、字节数、内容SHA-256与Git blob SHA-1。空文件chunk/pubmed23n0654.jsonl是普通Git对象，按空内容校验，不虚报失败或删除版本事实。数据卡记录数仍是发布方声明，全文实收数量未验证。
+作者提交固定为[33da3593d5756bc04c8909f170003c0b14197957](https://huggingface.co/datasets/MedRAG/pubmed/commit/33da3593d5756bc04c8909f170003c0b14197957)，提交于2024-02-27，文件名为PubMed23系列；不称其为当前最新PubMed资料。公开API按该提交核实全部1166个分片，总70007692549字节。完整文件配置在[corpus_profiles.json](../configs/corpus_profiles.json)，清单SHA-256=1a13edbc7993987a5610040ebba0747d6ad15558591c88ffe338362d6031b419；每文件记录原路径、字节数、内容SHA-256与Git blob SHA-1。空文件chunk/pubmed23n0654.jsonl是普通Git对象，按空内容校验，不虚报失败或删除版本事实。2026-11-29验收确认全部文件已实收且字节校验通过；数据卡记录数仍是发布方声明，实际JSON记录数尚未完整解析。
 
 | 容量项目 | 当前已核实或计算的量 | 范围 |
 | --- | ---: | --- |
-| 原始JSONL分片合计 | 65.199744GiB | 作者固定文件元数据；当前仅实收首分片34168949字节 |
+| 原始JSONL分片合计 | 65.199744GiB | 全部1166原分片实收，大小及内容SHA校验通过 |
 | Qwen 4096维FP32向量 | 364.665237GiB | 按发布方23898701条计算的向量本体，不含索引／payload |
 | Qwen 4096维FP16向量 | 182.332619GiB | 同上，仅容量估算，精度对结果的影响未实测 |
 | 本机可用磁盘 | 约469.56GiB | 本轮观察，会随使用变化 |
@@ -52,7 +52,7 @@ PubMed数据身份已固定，当前只实收首分片；其他两候选未采�
 
 2026-11-28真实单查询验收通过：用户的medrag_pubmed_lucene_bm25_smoke_1_01按统一retrieve_fn(query,k)在15377条首分片上查询lung cancer screening、k=3，返回3个唯一原ID；完整正文及PMID／定位均与作者原JSONL一致，原索引与源码不变。加载2674.30ms、检索23.89ms，进程3.33s、RSS948900KiB、退出0；这是一次观测，没有相关性标签，不计算Recall或医学支持率。验收results/medrag_pubmed_lucene_bm25_smoke_1_01_validation.json，旧preparation状态保留。
 
-当前先取得完整作者语料，再进行完整索引及500题RAG对照。用户待运行medrag_pubmed_full_download_01：hf download固定作者revision、include=chunk/*.jsonl、local-dir为原raw目录、max-workers=4，已下载首分片按HF本地元数据复用。下载后同一命令以4MiB块逐文件核对大小与内容SHA，每25个文件显示校验进度，合法空分片按原样计入；目标1166文件、70007692549字节。结果保存独立_manifest.json、日志与资源，资源范围包含下载和全文件字节校验，不含后续解析／建库。原始正文不改写，实收清单actual_record_count保持null，23898701仍为发布方声明。准备记录results/medrag_pubmed_full_download_01_preparation.json已核对本机CLI及脚本语法，并在临时目录用真实首分片和作者空文件身份验证校验器正常、空文件及错误SHA路径，未调用下载器。助手未执行全量下载，没有新增源码脚本；现有检索函数通过索引路径复用完整库。
+2026-11-29完整下载验收通过：medrag_pubmed_full_download_02实际实收1166分片／70007692549字节，逐文件SHA和大小均通过，合法空分片保留；进程49:08.29、峰值RSS1935276KiB、退出0，资源包括下载及所有文件字节校验，不包括解析／建库。助手核对全部固定配置与实收清单指纹、路径、大小及当前本地文件集合和大小，没有重复70GB内容扫描；验收results/medrag_pubmed_full_download_02_validation.json明确范围。01轮元数据API TLS EOF退出1，保留失败日志；未确立具体网络根因，不把失败成本并入成功轮。实收manifest的actual_record_count仍为null，23898701仍为发布方声明。下一步用户运行medrag_pubmed_full_index_01：直接使用原raw/chunk，输出cache/indexes/medrag_pubmed/lucene_full_01，8个建库线程、Java堆初始2g／最大16g、memoryBuffer=4096、en／porter／storeRaw；分析设置与首分片保持。当前32个在线CPU、可用内存约109GiB、可用磁盘约404GiB；线程及内存是本轮资源设置，未宣称最优。准备results/medrag_pubmed_full_index_01_preparation.json只通过语法与已安装CLI参数核对，尚未执行建库。建库日志／文档数及原记录回读通过后，再复用原QA入口运行500题RAG开发对照；MIRAGE7663最终对标仍未运行。
 
 ## 2026-11-26：仅使用可核查的公开benchmark
 
