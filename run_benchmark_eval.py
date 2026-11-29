@@ -14,7 +14,8 @@ from benchmark_data import load_beir_dataset, load_mirage_dataset
 from benchmark_eval import evaluate_beir_retrieval, evaluate_query_rewrite_retrieval, evaluate_multiple_choice
 from embedding_index import prepare_document_embeddings
 from embedding_adapter import build_embedding_model
-from retrieval_results_io import save_beir_results, save_qa_results
+from evidence_review import iter_answer_reviews
+from retrieval_results_io import save_beir_results, save_qa_results, save_answer_review_results
 from retrieve_bm25 import build_bm25, retrieve_bm25, load_lucene_bm25, retrieve_lucene_bm25
 from retrieve_core import retrieve
 from retrieve_rrf import retrieve_rrf
@@ -342,6 +343,84 @@ def main_qa(config_dir, benchmark_path,
     finally:
         if searcher is not None:
             searcher.close()
+
+def main_answer_review(config_dir, answers_path, *, model_name, task=None, limit=None, run_name=None):
+    root = Path(__file__).resolve().parent
+    run_name = run_name if run_name else f"answer_review_{task or 'all'}_{model_name}"  # 显式名称优先，沿用约定的默认名称。
+    check_output_paths(root / "results", (run_name,))  # 提前检查本轮三份输出，单元素元组需要逗号。
+    answer_records = []  # 收集原回答记录。
+    source_digest = hashlib.sha256()  # 为整份输入文件计算指纹。
+    with answers_path.open("rb") as stream:  # 按二进制物理行读取。
+        for line in stream:  # 每次取得一行原始字节。
+            source_digest.update(line)  # 所有字节都计入文件指纹。
+            if line.strip():  # 空白行不作为题目解析。
+                answer_records.append(json.loads(line))  # 将这一行解析成字典后加入列表。
+    
+    if not answer_records:  # 空文件或只有空白行时没有可处理题目。
+        raise ValueError("answer records are empty")  # 在构造客户端前拒绝空输入。
+    if any(type(record) is not dict for record in answer_records):  # 每行JSON必须是原回答记录字典。
+        raise TypeError("each answer record must be a dictionary")  # 在按字段读取前区分记录类型错误。
+    if task is not None:  # 只有显式指定任务时才筛选。
+        answer_records = [record for record in answer_records if record["task"] == task]  # 保持原顺序，不过滤原回答失败的题。
+        if not answer_records:  # 没有匹配题目时停止。
+            raise ValueError(f"no answer records for task: {task}")  # 不把零题运行当成完成。
+    available_count = len(answer_records)  # 记录任务筛选后、应用数量上限前的题数。
+    if limit is not None:  # None表示使用全部选中任务的记录。
+        if type(limit) is not int:  # 沿用现有QA入口的题数类型约定。
+            raise TypeError("limit must be an integer")  # 类型不符使用TypeError。
+        if limit <= 0:  # 整数类型正确后，再检查取值范围。
+            raise ValueError("limit must be positive")  # 非正题数使用ValueError。
+        answer_records = answer_records[:limit]  # 保留实际要审查的前若干题。
+    query_subset_ids = []  # 收集实际选中的题号，供运行配置和重复检查共用。
+    for record in answer_records:  # 校验选中记录的标识和原回答状态。
+        query_id = record["query_id"]  # 缺少必需字段时保留原生KeyError。
+        if type(query_id) is not str:  # 题号应保持原文件中的字符串身份。
+            raise TypeError("query_id must be a string")  # 不自动转换或改写题号。
+        if not query_id.strip():  # 空字符串及纯空白题号无法可靠关联原记录。
+            raise ValueError("query_id is blank")  # 拒绝无效取值。
+        original_result = record["result"]  # 原回答状态位于内层结果字典。
+        if type(original_result) is not dict:  # 在访问状态字段前确认结果类型。
+            raise TypeError("original result must be a dictionary")  # 原失败题也应有包含状态的结果字典。
+        if original_result["status"] not in ("ok", "error"):  # error是合法输入，后续由生成器保留跳过记录。
+            raise ValueError("invalid original answer status")  # 未知状态不能悄悄算作成功或失败。
+        query_subset_ids.append(query_id)  # 保留实际题号及顺序，不修改原记录。
+    if len(query_subset_ids) != len(set(query_subset_ids)):  # 每道题只对应一条原回答记录。
+        raise ValueError("duplicate query_id in selected answer records")  # 在任何审查调用前拒绝重复题号。
+
+    llm, llm_config = build_llm(  # 整批共用一个客户端，并取得公开配置。
+    config_dir,  # 使用调用方指定的配置目录。
+    model_name,  # 使用调用方选择的模型配置键。
+    env_path=root / ".env",  # 明确指定项目环境文件。
+)  # 不再重复读取模型配置或手工创建ChatDeepSeek。
+
+    source_files = (  # 记录本轮实际使用的源码。
+    "evidence_review.py",  # 单题审查和批量迭代。
+    "run_benchmark_eval.py",  # 本轮入口。
+    "retrieval_results_io.py",  # 流式保存和统计。
+)  # 在开始审查前计算这些文件的指纹。
+
+    config = {  # 保存公开参数和输入身份。
+        **llm_config,  # 展开公共函数返回的五个模型配置字段。
+        "source_results_path": str(answers_path.resolve()),  # 原回答文件的绝对路径。
+        "source_results_sha256": source_digest.hexdigest(),  # 原回答文件的完整内容指纹。
+        "task": task,  # 本轮指定的任务，None表示全部。
+        "limit": limit,  # 本轮指定的数量上限。
+        "available_count": available_count,  # 截取前可用题数。
+        "selected_count": len(answer_records),  # 实际选中题数。
+        "query_subset_ids": query_subset_ids,  # 实际选中的题号及顺序。
+        "source_sha256": {  # 按文件名记录源码指纹。
+            filename: hashlib.sha256((root / filename).read_bytes()).hexdigest()  # 计算当前源码内容的SHA-256。
+            for filename in source_files  # 遍历本轮使用的三个模块。
+        },  # 不放入客户端实例或密钥。
+    }  # 随后交给保存函数。
+    
+    records = iter_answer_reviews(answer_records, llm=llm)  # 创建生成器，暂时不会请求模型。
+    return save_answer_review_results(  # 保存函数逐题消费生成器时，才执行审查。
+        records,  # 直接传生成器。
+        config=config,  # 保存本轮公开配置。
+        run_name=run_name,  # 使用前面确定的名称。
+        result_dir=root / "results",  # 沿用项目结果目录。
+    )  # 返回review、generation和latency摘要。
 
 
 if __name__ == "__main__":

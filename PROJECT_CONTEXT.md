@@ -1,6 +1,6 @@
 # 项目背景、进度与后续任务交接
 
-最后核对：2026-11-29。本文用于在后续对话、上下文压缩或换助手时恢复项目。内容依据用户的项目要求、当前代码、保存的输出及结果文件整理。该日期是交接更新日，不覆盖来源此前的核验日期。
+最后核对：2026-11-30。本文用于在后续对话、上下文压缩或换助手时恢复项目。内容依据用户的项目要求、当前代码、保存的输出及结果文件整理。该日期是交接更新日，不覆盖来源此前的核验日期。
 
 **接手时先读本文件，再检查当前代码和用户最新提交的输出。不要把规划当成实现，不要从 B0 重新教起。用户后续明确指令优先于本文，代码与输出的变化需要及时更新到本文。**
 
@@ -45,7 +45,9 @@
 
 **2026-11-29公共入口步骤已完成并验收：** 用户明确授权“你来写吧”，助手已在原run_benchmark_eval.py实现check_output_paths(result_dir, run_names)与build_llm(config_dir, model_name, *, env_path)，并替换原main／main_qa的重复代码。输出检查支持一个或多个完整前缀，在数据／模型操作前拒绝任一三件输出冲突，不写文件或生成名称；LLM构造只读一次公开profile字节，以相同字节解析和计算SHA，沿原load_dotenv(env_path,override=False)，返回一个客户端及原QA五字段llm_config。BEIR继续只用输出检查，不创建生成LLM。现有签名、默认命名、CLI AST和build_retriever AST保持，单组／改写两组BEIR及闭卷／RAG QA的新旧入口配置、前缀及题号在本地假执行边界下完全一致；7项检查记录results/benchmark_common_setup_validation_01.json。检查只用自动清理的临时格式输入及假客户端／检索回调，不读取.env、不发真实API／排名检索／GPU，不产生医学成绩。原保存层独占写入保留。助手把用户main_answer_review的root草稿移到__main__之前，尚未补写其业务；该草稿与用户此前新增审查导入仍留工作区，不计作已验收提交。仅暂存本轮公共函数及已验证接线，其他用户改动不变。
 
-**当前下一用户任务：** 继续在原run_benchmark_eval.py完善main_answer_review(config_dir, answers_path, *, model_name, task=None, limit=None, run_name=None)。公共步骤现可直接调用，无需复制实现：默认名称仍answer_review_{task or 'all'}_{model_name}且显式run_name优先；check_output_paths(root/'results',(run_name,))在业务操作前；完成输入检查后build_llm(config_dir,model_name,env_path=root/'.env')取得llm／llm_config，各自config展开**llm_config。原回答以open('rb')逐物理行json.loads并同时更新完整文件SHA，不用splitlines；task筛选后available_count，再应用正整数limit，保留原error题生成跳过记录，选中ID为非空字符串且唯一、原result.status只允许ok／error。输入/输出仍为既有结果文件和生成器，不重新读取benchmark、检索或生成原答案，不接收gold。config另外记录source_results_path／sha256、task／limit／available_count／selected_count／query_subset_ids及evidence_review.py／run_benchmark_eval.py／retrieval_results_io.py源码SHA。records=iter_answer_reviews(answer_records,llm=llm)直接交save_answer_review_results(records,config=config,run_name=run_name,result_dir=root/'results')并返回摘要。函数及导入放在__main__之前，CLI暂不改，写好由助手本地假客户端检查后另接原命令行，不新增运行脚本或代跑真实批量。
+**2026-11-30回答审查入口已完成并通过本地接线验收：** 用户已在原run_benchmark_eval.py完成main_answer_review的命名／物理行JSONL读取和完整SHA、公共LLM构造、config、生成器与保存调用。用户明确委托以后此类格式检查由助手写，助手已直接补齐当前输入准备段：空输入／记录字典、task筛选无匹配、limit类型与正值、选中题号字符串／非空／重复、原结果字典及状态取值检查；保留原error题供生成器输出跳过，available_count在task筛选后且limit前，query_subset_ids记录实际顺序。代码SHA=8f836f70beb04b7c8fd13643e110cf32568e42f3a4e96083d7e943e20a0d4138；9项本地检查通过，含13个无效输入案例，报告results/answer_review_entry_validation_01.json。实际调用真实读取器→iter_answer_reviews→review_answer精确引用校验→流式保存，只替换ChatDeepSeek与dotenv边界；筛选／limit、原失败跳过、整文件SHA与U+2029原句、共享客户端、默认全量／稳定名称、接口错误与未知用量、三输出提前保护、既有main／main_qa／公共函数及CLI AST保持均通过。临时格式输入清理，无.env读取、真实模型/API/GPU/排名检索或医学成绩。该函数不再是root草稿，完成后连同导入一起提交；其他Notebook删除／本地文件保持。
+
+**当前下一用户任务：** 在原run_benchmark_eval.py既有CLI增量接入main_answer_review，不新增入口文件；沿用--config、--model-name、--task、--limit和可选--run-name，审查输入参数使用--answer-results（Path，默认None）。其与--benchmark同时给出时需在执行前拒绝；这类参数类型／冲突／格式检查由助手按2026-11-30新分工提供，核心分支连接仍用户写。parse_args后审查输入非None则调用main_answer_review，打印review／generation／latency摘要；否则保留原QA和BEIR分支。默认名称由函数生成，CLI不重复命名、不设run-name必填、不加兼容别名或时间戳。CLI接线尚未实现，写好后先假客户端本地验收，再由用户亲自执行真实批量，不代跑。
 
 Qdrant仍为Dense检索的计划后端；Lucene当前作为公开BM25参照路线。Qdrant本身也支持BM25／稀疏／混合检索，不声称其只能做Dense，也不因已装Pyserini就认定长期双后端必须保留；实际Qdrant尚未安装／实测。
 
@@ -1143,6 +1145,8 @@ B0 直接调用 SentenceTransformer 是已完成的历史实现；新代码从�
 用户明确反馈过：提示若太接近完整答案，就失去练习价值。解释要能帮助用户自己推导；打印语句几乎不影响练习，助手可以直接提供。
 
 ### 13.2 助手可直接处理的辅助工作
+
+2026-11-30用户明确要求：“以后这种检查格式的你来写吧。” 该长期授权覆盖输入类型、必需字段、空值、题号／记录重复、合法取值及参数冲突等常规格式检查，由助手直接补齐并说明位置，不再逐项安排用户编写。当前委托段包含task／limit选题准备，助手已补齐以便完整使用available_count和query_subset_ids。核心检索、证据利用、生成、评测和Agent业务判断仍由用户实现；已有真实校验应复用，不扩建无必要校验框架，不让测试偏好增加核心约束。类型不符用TypeError、值无效用ValueError，必需字典字段缺失保留原生KeyError，除非真实调用协议另有要求。新增代码继续逐行中文注释，实际模型/API/长任务仍由用户运行。
 
 用户于2026-11-19补充要求：助手编写的项目代码逐行提供中文解释；可删除无用的一次性.py，但应先记录输入来源、操作步骤、命令／参数、验证和产物。已有下载／重建／核验脚本仍有复现用途，应集中管理而不是盲删；历史快照不改写。核心逻辑继续由用户实现，注释或清理不代表助手可以代写核心函数。
 
