@@ -1,6 +1,8 @@
 # 现在应该看哪些文件
 
-**当前唯一待办（2026-11-30）：用户在原evidence_review.py写build_answer_review_graph(*, llm)。** LangGraph1.2.24及相关16包已由用户安装，实际327包与9升级／7新增目标完全一致，311包原版保持，16个轮包身份匹配，pip check／接口导入及新环境7项消息＋9项节点检查通过；报告results/langgraph_upgrade_install_01_validation.json。安装9.66秒／退出0，真实模型与API为0。当前用StateGraph(AnswerReviewState)，partial绑定llm并注册review节点；START→review，嵌套route_review适配既有choose_review_action，条件retry回review、done／stop到END，返回compile结果。详细字段和验收见PROJECT_CONTEXT.md第1节；图尚未实现，核心由用户写，不改批量入口或保存器，不再安装／解析依赖。其余下方当前状态均为历史检查点。
+**当前唯一待办（2026-11-30）：用户增量修改原iter_answer_reviews以批量调用已验收图，助手随后适配保存与成本汇总。** 图构建函数已正确返回CompiledStateGraph，真实编译图4条固定响应路径通过，跨题复用／预算1及运行步数预算1、2、3通过，报告results/review_graph_validation_01.json；真实API／tokens为0。只提交图导入与图构建函数，用户独立review_evidence中文翻译和无关空白保留未暂存。下一段每批只构建一次图，每题新八字段初态；外层保留原6字段并增加attempts／max_attempts／review_history，result仍为最终审查返回，跳过0轮。保存器当前只统计最后result，助手将改为累计完整历史并区分题数与调用数；两部分验收前不运行真实批量。具体字段、计时和成本口径见PROJECT_CONTEXT.md第1节，不新增入口或CLI，不重做依赖安装。
+
+最新图草稿已写出、连线与compile成功，当前返回builder而非compile结果，导致实际StateGraph对象无invoke。只待用户修正函数末尾返回值，四条执行路径尚未验证，报告results/review_graph_review_01.json；改错阶段未提交。助手已去掉无关import build。用户同时翻译review_evidence提示词，已保留，属于图任务之外的未运行修改，后续提交须分清范围。
 
 **当前阶段：choose_review_action已按用户本次明确委托实现，7项本地检查通过。** 位于原evidence_review.py，只返回done／retry／stop，默认最多总共两次；done表示审查输出可用，无候选错误或预算耗尽停止。已保存实际02状态及v2离线状态投影均核对，未发起任何重试；15个无效输入案例通过，原函数AST保持。下一步是核对LangGraph依赖并把审查节点／计数／条件边增量接入原流程，自动重试尚未实现，后续核心仍用户写，真实API由用户运行。报告results/review_retry_route_validation_01.json。
 

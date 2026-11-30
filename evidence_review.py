@@ -10,6 +10,8 @@ from pydantic import BaseModel, Field
 from typing import Literal
 from langchain_core.prompts import ChatPromptTemplate
 from typing import TypedDict  # 描述状态字典包含哪些字段，以及各字段的类型。
+from functools import partial  # 固定节点的llm参数，留下state由图传入。
+from langgraph.graph import StateGraph, START, END  # 导入图构建器及起止标记。
 
 def _quote_text_view(text):  # 构造仅统一HTML实体和空间分隔符的比较文本，以及原始字符映射。
     characters = []  # 存放比较视图中的字符。
@@ -298,7 +300,26 @@ def answer_review_node(state: AnswerReviewState, *, llm):  # LangGraph审查节�
     }
 
 
-
+def build_answer_review_graph(*, llm):
+    builder = StateGraph(AnswerReviewState) # 构造创建器，传入状态类本身，让图知道各节点共享哪些字段
+    node_fn = partial(answer_review_node, llm=llm)  # 注册审查节点，得到只传入 state 的节点
+    builder.add_node("review", action=node_fn) # 节点名，执行函数
+    
+    def route_review(state):
+        review_action = choose_review_action(state["review_result"], attempts=state["attempts"], max_attempts=state["max_attempts"])
+        return review_action
+    
+    builder.add_edge(START, "review")
+    
+    path_map = {
+        "retry": "review",
+        "done": END,
+        "stop": END
+    }
+    
+    builder.add_conditional_edges("review", route_review, path_map)
+    return builder.compile()
+    
 
 def iter_answer_reviews(answer_records, *, llm):  # 接收原回答记录，逐题产出审查记录。
     for record in tqdm(answer_records, desc="审查回答"):
