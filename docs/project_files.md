@@ -1,6 +1,6 @@
 # 现在应该看哪些文件
 
-**当前用户任务：运行pubmedqa_answer_review_dev_500_02。** 五条诊断真实0/5可用，完整候选揭示5处HTML实体／NBSP表示差异；同一保存候选离线重校验5/5、34处原文可回映（29精确／5表示层），无新API。助手仅补格式比较与原始字符映射，版本html_entities_nbsp_v1，模型／提示词／schema保持；6正例／14负例及原397审查1687引用回归通过。原五条和完整01轮结果不回写。全量02原500题输入及配置保持，已prepared未执行，用户亲自运行后核对整体可用率和剩余失败，不称医学或答题准确率提升。
+**当前用户任务：在原evidence_review.py写choose_review_action(review_result, *, attempts, max_attempts=2)。** 完整审查02实际455/499可用、44原句失败；受托格式辅助已统一Unicode Zs并保留原始坐标，同一499份保存返回完整离线重校验490可用／9错误，新增API0，17正例／21负例通过。原运行不改写，9条仍保留拒绝；报告results/pubmedqa_answer_review_dev_500_02_validation.json。用户现在只写done／retry／stop决策，格式检查由助手补；done只是审查成功，不代表原答案被证明正确。该纯函数后续用于LangGraph条件边，不新建脚本或重新跑500条模型。
 
 PubMedQA开发池已由用户亲自准备并通过实际核查：固定原作者提交1cbae8e，1000专家题减官方500测试得到500开发，MIRAGE测试ID／全题库规范化题干／记录中参考PMID交集均0。读取shape=(500,4)，标签yes／no／maybe为276／169／55；已有数据加载器直接复用。真实日志／资源及数据指纹见results/pubmedqa_development_prepare_01_validation.json，没有模型成绩。原准备记录保留历史状态；PR #1已合并，一次性例外结束，本轮恢复main提交推送。
 

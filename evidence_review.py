@@ -1,6 +1,7 @@
 import json
 import html  # 使用标准库解码HTML字符实体，不把正文当作HTML结构解析。
 import re  # 逐个识别完整字符实体和普通字符，以保留原始位置。
+import unicodedata  # 只识别Unicode空间分隔符类别，不做兼容字符归一化。
 from html.entities import html5  # 只解码已定义的完整命名实体，避免未知实体的部分替换。
 from time import perf_counter  # 测量每次审查调用的耗时。
 from tqdm import tqdm  # 显示逐题处理进度。
@@ -9,7 +10,7 @@ from pydantic import BaseModel, Field
 from typing import Literal
 from langchain_core.prompts import ChatPromptTemplate
 
-def _quote_text_view(text):  # 构造仅统一HTML实体和不换行空格的比较文本，以及原始字符映射。
+def _quote_text_view(text):  # 构造仅统一HTML实体和空间分隔符的比较文本，以及原始字符映射。
     characters = []  # 存放比较视图中的字符。
     spans = []  # 每个比较字符对应原始文本的左闭右开字符范围。
     for match in re.finditer(r"&(?:#[xX][0-9A-Fa-f]+|#[0-9]+|[A-Za-z][A-Za-z0-9]+);|.", text, flags=re.DOTALL):  # 只把分号结尾的完整实体视为一个单元。
@@ -19,7 +20,7 @@ def _quote_text_view(text):  # 构造仅统一HTML实体和不换行空格的比
             candidate = html.unescape(token)  # 按HTML字符实体规则取得显示字符。
             if candidate and "\ufffd" not in candidate:  # 无效实体不能被统一成空串或替代符而误匹配。
                 decoded = candidate  # 保留有效解码结果。
-        decoded = decoded.replace("\u00a0", " ")  # 只将已观察到的不换行空格换成普通空格。
+        decoded = "".join(" " if unicodedata.category(character) == "Zs" else character for character in decoded)  # 仅把空间分隔符逐个换成普通空格，不合并空白或改动换行与制表符。
         for offset, character in enumerate(decoded):  # 多字符实体的每个输出字符也保留来源范围。
             characters.append(character)  # 依次构造比较视图。
             spans.append((match.start() + offset, match.start() + offset + 1) if decoded == token else (match.start(), match.end()))  # 未改字符按原位映射，已转换实体映射到完整原始单元。
@@ -144,7 +145,7 @@ def review_answer(query, options, answer, hits, *, llm):
         "review": None,  # 成功时再放入审查结果字典。
         "review_candidate": None,  # 只在输出校验失败时保留未通过的结构化候选，供排查原始引用。
         "quote_matches": [],  # 所有引用通过后保存确定性的原文位置，未通过时不伪造完整定位。
-        "quote_match_policy": "html_entities_nbsp_v1",  # 标明本轮只统一字符实体和不换行空格的定位策略。
+        "quote_match_policy": "html_entities_space_separators_v2",  # 明确记录字符实体和Unicode空间分隔符策略版本。
         "usage_metadata": raw_response.usage_metadata,  # 保留真实用量，字段名注意拼写。
         "response_metadata": raw_response.response_metadata,  # 使用原响应的正确属性名。
         "error": None,  # 失败时记录具体原因。
@@ -212,7 +213,7 @@ def iter_answer_reviews(answer_records, *, llm):  # 接收原回答记录，逐�
                     "review": None, 
                     "review_candidate": None,  # 接口异常没有结构化候选，不伪造模型返回内容。
                     "quote_matches": [],  # 未取得响应时没有可验证的原文位置。
-                    "quote_match_policy": "html_entities_nbsp_v1",  # 与单题输出记录相同定位策略。
+                    "quote_match_policy": "html_entities_space_separators_v2",  # 与单题输出记录相同定位策略。
                     "usage_metadata": None,
                     "response_metadata": None,
                     "error": f"{type(exc).__name__}:{exc}"
