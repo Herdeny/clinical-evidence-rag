@@ -453,6 +453,16 @@
 
 **面试追问。** 为什么不能直接对原文做全量替换？规范化后如何保留原始字符范围？为什么不用NFKC或模糊相似？如何保证&lt;与&gt;、阈值和单位不被混同？如何分别验证固定输出的规则变化与新模型调用的整体结果？为什么精确原句也不能替代蕴含和适用性评估？
 
+**ENG-033：共享环境中的旧集成依赖会阻断Agent框架升级**
+
+**现象与证据。** 接入LangGraph时用户选择升级现有all-in-rag环境。第一轮pip --dry-run退出1，耗时1:02.35，反复回退LlamaIndex候选后ResolutionImpossible；原346个已安装包逐项保持，pip check仍正常。日志已找到OpenAI2.54.0，不能把附带的“no matching distributions”当成没有Python3.12发行包。正式约束链为：langchain-openai1.1.14要求OpenAI>=2.26；llama-index-agent-openai最新0.4.12仍要求llms-openai<0.5，该分支0.4.7要求OpenAI<2，区间不相交。前方案只允许Llama包升级，却未核对无新兼容候选的旧集成，是准备缺口，不是RAG代码错误。
+
+**处理及当前边界。** 保留失败日志、资源、已下载METADATA和346包快照；核对项目49个Python文件无Llama引用、非Llama已安装包无声明反向依赖后，向用户确认其他学习用途。用户明确授权清理26个不用的LlamaIndex／LlamaCloud组件。已准备原名／原版本清理清单，以及排除Llama、固定15个框架及SDK候选、保护其他311包的第二轮解析输入。实际卸载、清理后pip check及第二轮dry-run仍待用户执行，不能记为已解决或已升级；完整记录见results/langgraph_upgrade_resolve_01_failure_analysis.json、langgraph_cleanup_01_preparation.json及langgraph_upgrade_resolve_02_preparation.json。
+
+**后续实测。** 用户已完成授权清理，26项精确移除、其他320项版本未改、pip check正常；清理0:00.34／退出0。第二轮dry-run0:04.14／退出0，得到9升级／7新增的16个具体轮包，对预计327包的全部默认声明依赖核对无冲突；报告results/langgraph_upgrade_resolve_02_validation.json。下一步安装输入已固定这16个wheel的版本、URL、SHA256，并继续约束311包；此时仍未实际安装或证明运行时／模型等价。旧失败与新解析分别记录，不把dry-run成功写成升级成功。
+
+**面试追问。** 如何从错误末尾沿反向依赖找出强制回退的旧组件？为何“允许全部升级”仍可能无解？为何先dry-run并核对整个环境，而不是跳过依赖处理？为何清理前既检查项目引用和声明反向依赖，也确认用户是否还有其他用途？该记录属于环境工程维护，不充当模型效果或医疗能力贡献。
+
 **后续追加记录的格式**
 
 每条新问题保留编号、发现阶段、触发输入、实际现象、可回查证据、原因判断、处理方式、复测结果和面试可能追问。原因未证实就写假设；改动未运行就写待复测。修复后追加验证结果，保留初版失败证据，避免把开发历史改写成一次成功。
