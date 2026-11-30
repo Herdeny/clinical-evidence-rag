@@ -9,6 +9,7 @@ from openai import APIError  # 捕获模型接口错误，沿用现有批量问�
 from pydantic import BaseModel, Field
 from typing import Literal
 from langchain_core.prompts import ChatPromptTemplate
+from typing import TypedDict  # 描述状态字典包含哪些字段，以及各字段的类型。
 
 def _quote_text_view(text):  # 构造仅统一HTML实体和空间分隔符的比较文本，以及原始字符映射。
     characters = []  # 存放比较视图中的字符。
@@ -65,6 +66,16 @@ class AnswerReview(BaseModel):
     issues: list[str] = Field(description="具体发现的问题，没有则返回空列表")
     evidence_quotes: list[EvidenceQuote] = Field(description="支持本次审查判断的原文")
     reason: str = Field(min_length=1, description="审查理由")
+
+class AnswerReviewState(TypedDict):
+    query: str
+    options: dict[str, str]
+    answer: dict
+    hits: list[dict]
+    attempts: int
+    max_attempts: int
+    review_result: dict | None
+    review_history: list[dict]
 
 def review_answer(query, options, answer, hits, *, llm):
     if type(query) is not str: raise TypeError("query must be a string")  # 问题必须是字符串。
@@ -254,11 +265,6 @@ def iter_answer_reviews(answer_records, *, llm):  # 接收原回答记录，逐�
                 "result": review_result,  # 完整审查结果；跳过时为None。
             }  # 下一轮继续处理下一条原回答。
         
-        
-    
-    
-    
-    
     
 def review_evidence(query, hits, *, llm):
     is_nonempty_str = lambda x: type(x) == str and x.strip()

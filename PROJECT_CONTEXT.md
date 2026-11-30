@@ -73,6 +73,14 @@
 
 **当前下一步：连接状态流，尚未实现。** 计划让LangGraph条件边调用该纯路由，节点负责审查、计数和将已保存错误反馈给下一次审查；不能把本轮函数完成说成自动重试已经接通。设计前先核对本机LangGraph依赖与既有入口，按已确定栈增量接入，不另造运行脚本或先写一套随后替换的手工循环。原审查／来源／匹配策略不改，原500条数据及官方标签不变，后续核心仍由用户写，真实API由用户运行；本轮没有新增模型／API／GPU／排名检索，也不重跑500题。
 
+**2026-11-30状态流接入准备，尚无安装或图实现：** 本机未安装LangGraph，现有langchain-core=0.3.71、langchain-deepseek=0.1.4。助手只读查询官方PyPI元数据，保存results/langgraph_dependency_metadata_01／02／03.json，没有下载发行包或安装库。最新版LangGraph1.2.24直接要求langchain-core>=1.4.7；较早版本还需核对prebuilt／checkpoint／sdk的间接要求及已披露问题，不能只凭顶层范围声称兼容或已经选定安装组合。1.0.0／1.0.1／0.6.11／1.0.10均仅为调查记录，未确定项目版本；安装命令仍由用户执行，不擅自升级已实测环境。
+
+**状态定义已由用户完成并验收：** 原evidence_review.py、现有AnswerReview schema之后已新增AnswerReviewState(TypedDict)，使用Python自带typing.TypedDict。八字段为query:str、options:dict[str,str]、answer:dict、hits:list[dict]、attempts:int、max_attempts:int、review_result:dict|None、review_history:list[dict]。运行时初始attempts=0、max_attempts=2、review_result=None、review_history=[]，这些是调用时字典值而非类默认值；前四项固定为原问题／选项／原答案／当时证据。已检查模块可导入、实际类型八项齐全、全部既有函数及schema AST保持；助手只去掉一处重复的attempts声明，无模型／API调用。状态供后续StateGraph直接使用，当前尚无图、节点执行或历史追加。客户端由图构造函数注入，gold不进入状态；最新结果供路由读取，每轮完整结果及耗时供历史与成本统计。
+
+**用户追问“为什么不直接用LangGraph”的澄清：** TypedDict就是将传给StateGraph的业务状态schema，不是临时替代框架，也不先实现手工循环。上一轮把状态类孤立为单独交付，未清楚说明与图的连接；后续以可执行审查图为完整工作单元，安装／状态／审查节点／条件边／compile和本地验证连续讲清楚，用户仍可分段写代码。状态字段设计继续复用，既有单题函数和纯路由接入图，不重复实现。LangGraph版本仍未确定，不能把官网API示例当成本机已可运行。
+
+**当前图接入单元的下一段，尚未实现：** 用户在原review_answer增加可选关键字feedback=None，反馈字典只含上轮error和review_candidate。参数／格式检查由助手按长期授权处理，用户编写将反馈加入提示词的业务逻辑；feedback=None时旧消息和调用行为保持，有反馈时在原四份材料之后追加一条独立human消息，传入json.dumps后的feedback_text，说明它是待修正的上一轮审查而非新证据，不改变原答案／证据或放宽引用规则。保持一次invoke及完整原返回，函数不自重试；条件边、次数和历史由随后LangGraph节点承担。已核对本机ChatPromptTemplate.append(message)可用。先验证无反馈／带反馈消息路径及一次调用，再连接节点和图，真实调用仍由用户运行。
+
 Qdrant仍为Dense检索的计划后端；Lucene当前作为公开BM25参照路线。Qdrant本身也支持BM25／稀疏／混合检索，不声称其只能做Dense，也不因已装Pyserini就认定长期双后端必须保留；实际Qdrant尚未安装／实测。
 
 以下“未固定revision”、首分片待下载、依赖待安装和v3待运行描述为此前检查点；当前以上方实收、安装及索引验收、Lucene适配器任务为准。

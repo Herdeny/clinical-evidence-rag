@@ -2,6 +2,10 @@
 
 **当前阶段：choose_review_action已按用户本次明确委托实现，7项本地检查通过。** 位于原evidence_review.py，只返回done／retry／stop，默认最多总共两次；done表示审查输出可用，无候选错误或预算耗尽停止。已保存实际02状态及v2离线状态投影均核对，未发起任何重试；15个无效输入案例通过，原函数AST保持。下一步是核对LangGraph依赖并把审查节点／计数／条件边增量接入原流程，自动重试尚未实现，后续核心仍用户写，真实API由用户运行。报告results/review_retry_route_validation_01.json。
 
+**状态定义已验收，正在接入LangGraph：** 用户在原evidence_review.py已完成AnswerReviewState(TypedDict)八字段，模块可导入、类型正确、既有函数及schema AST保持；助手只删除一处重复attempts声明，没有模型／API。当前下一段是在原review_answer接收feedback=None，将上轮error和review_candidate作为修正材料追加到提示词；业务逻辑仍用户写，格式检查助手处理，不在单题函数内重试。随后由LangGraph节点和条件边直接复用该函数与choose_review_action。LangGraph尚未安装，固定组合未选定，调查版本不算环境验收结果。
+
+用户追问后已明确：TypedDict直接作为LangGraph的StateGraph状态定义，后续按完整可执行图组织任务，不把它当成临时框架或要求先写手工循环。安装／状态／节点／条件边／编译联调属同一接入单元，核心仍用户写。
+
 PubMedQA开发池已由用户亲自准备并通过实际核查：固定原作者提交1cbae8e，1000专家题减官方500测试得到500开发，MIRAGE测试ID／全题库规范化题干／记录中参考PMID交集均0。读取shape=(500,4)，标签yes／no／maybe为276／169／55；已有数据加载器直接复用。真实日志／资源及数据指纹见results/pubmedqa_development_prepare_01_validation.json，没有模型成绩。原准备记录保留历史状态；PR #1已合并，一次性例外结束，本轮恢复main提交推送。
 
 **最新验收：load_mirage_dataset已通过离线读取验证。** 全量(7663,4)与7663项答案字典、五任务数量／顺序、原文／选项／答案保真、唯一ID和独立gold均通过；空与未知任务名正确拒绝，三份原件及旧函数AST未变。既有BEIR的9项测试通过；没有模型／API调用。验证保存在本地results/mirage_loader_validation_01.json，先前review_01／02保留。按用户仅本次要求通过codex/mirage-dataset-loader分支创建PR后直接合并；后续恢复原提交同步方式。
