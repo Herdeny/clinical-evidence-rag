@@ -1,10 +1,51 @@
 import json
+import html  # 使用标准库解码HTML字符实体，不把正文当作HTML结构解析。
+import re  # 逐个识别完整字符实体和普通字符，以保留原始位置。
+from html.entities import html5  # 只解码已定义的完整命名实体，避免未知实体的部分替换。
 from time import perf_counter  # 测量每次审查调用的耗时。
 from tqdm import tqdm  # 显示逐题处理进度。
 from openai import APIError  # 捕获模型接口错误，沿用现有批量问答的方式。
 from pydantic import BaseModel, Field
 from typing import Literal
 from langchain_core.prompts import ChatPromptTemplate
+
+def _quote_text_view(text):  # 构造仅统一HTML实体和不换行空格的比较文本，以及原始字符映射。
+    characters = []  # 存放比较视图中的字符。
+    spans = []  # 每个比较字符对应原始文本的左闭右开字符范围。
+    for match in re.finditer(r"&(?:#[xX][0-9A-Fa-f]+|#[0-9]+|[A-Za-z][A-Za-z0-9]+);|.", text, flags=re.DOTALL):  # 只把分号结尾的完整实体视为一个单元。
+        token = match.group()  # 取得原始字符或完整实体。
+        decoded = token  # 默认保持原字符，不作大小写、数字或标点改写。
+        if token.startswith("&") and token.endswith(";") and (token.startswith("&#") or token[1:] in html5):  # 已定义实体和数字实体才允许解码。
+            candidate = html.unescape(token)  # 按HTML字符实体规则取得显示字符。
+            if candidate and "\ufffd" not in candidate:  # 无效实体不能被统一成空串或替代符而误匹配。
+                decoded = candidate  # 保留有效解码结果。
+        decoded = decoded.replace("\u00a0", " ")  # 只将已观察到的不换行空格换成普通空格。
+        for offset, character in enumerate(decoded):  # 多字符实体的每个输出字符也保留来源范围。
+            characters.append(character)  # 依次构造比较视图。
+            spans.append((match.start() + offset, match.start() + offset + 1) if decoded == token else (match.start(), match.end()))  # 未改字符按原位映射，已转换实体映射到完整原始单元。
+    return "".join(characters), spans  # 返回显示文本与原始位置，不修改输入正文。
+
+
+def _locate_evidence_quote(text, quote):  # 先精确查找，再尝试仅表示层统一后的完整连续匹配。
+    if not quote:  # 空引用不能被空子串查找误放行。
+        return None  # 交给调用方保留失败状态。
+    start = text.find(quote)  # 优先使用原有原始字符串精确匹配。
+    if start >= 0:  # 已经能在原文中找到时不做任何规范化。
+        return {"start_char": start, "end_char": start + len(quote), "raw_quote": quote, "match_type": "exact"}  # 返回原文范围与原句。
+    text_view, spans = _quote_text_view(text)  # 为证据构造可回映到原文的比较视图。
+    quote_view, _ = _quote_text_view(quote)  # 对模型引用采用同一组表示规则。
+    if not quote_view:  # 规范化后为空也不允许匹配。
+        return None  # 不生成伪造的定位。
+    position = text_view.find(quote_view)  # 仍要求完整连续子串，不使用相似度或模糊匹配。
+    while position >= 0:  # 同一文本可能出现多次，检查每个候选的原文边界。
+        raw_start = spans[position][0]  # 比较视图起点映射到原文起点。
+        raw_end = spans[position + len(quote_view) - 1][1]  # 比较视图终点映射到原文终点。
+        raw_quote = text[raw_start:raw_end]  # 原始正文中的真实连续片段。
+        if _quote_text_view(raw_quote)[0] == quote_view:  # 防止只命中一个多字符实体的部分输出。
+            return {"start_char": raw_start, "end_char": raw_end, "raw_quote": raw_quote, "match_type": "format_normalized"}  # 保留原始文本和明确的匹配类型。
+        position = text_view.find(quote_view, position + 1)  # 仅继续查找后续完整出现位置。
+    return None  # 文本不等价时仍拒绝引用。
+
 
 class EvidenceReview(BaseModel):
     relevant_evidence_ids: list[str] = Field(description="哪些证据与当前问题相关，填写检索结果中的 id")
@@ -102,6 +143,8 @@ def review_answer(query, options, answer, hits, *, llm):
         "status": None,  # 等解析与引用校验完成后再确定状态。
         "review": None,  # 成功时再放入审查结果字典。
         "review_candidate": None,  # 只在输出校验失败时保留未通过的结构化候选，供排查原始引用。
+        "quote_matches": [],  # 所有引用通过后保存确定性的原文位置，未通过时不伪造完整定位。
+        "quote_match_policy": "html_entities_nbsp_v1",  # 标明本轮只统一字符实体和不换行空格的定位策略。
         "usage_metadata": raw_response.usage_metadata,  # 保留真实用量，字段名注意拼写。
         "response_metadata": raw_response.response_metadata,  # 使用原响应的正确属性名。
         "error": None,  # 失败时记录具体原因。
@@ -124,7 +167,8 @@ def review_answer(query, options, answer, hits, *, llm):
         results["error"] = "Supported review requires an evidence quote."  # 说明违反的引用要求。
         return results  # 保留本次原响应用量并结束。
 
-    for item in schema_response.evidence_quotes:  # 逐条检查模型返回的证据引用。
+    quote_matches = []  # 暂存位置，只有全部引用通过才发布到可用结果。
+    for quote_index, item in enumerate(schema_response.evidence_quotes):  # 逐条检查模型返回的证据引用，并保留其列表位置。
         if item.evidence_id not in text_by_id:  # 先确认ID存在，再访问对应正文。
             results["status"] = "error"  # 标记不存在的引用ID。
             results["error"] = f"Unknown evidence ID: {item.evidence_id}"  # 保留无法定位的ID。
@@ -133,14 +177,17 @@ def review_answer(query, options, answer, hits, *, llm):
             results["status"] = "error"  # 标记空白引用不可用。
             results["error"] = f"Blank quote for evidence: {item.evidence_id}"  # 指明引用所属证据。
             return results  # 不让空引用进入后续子串判断。
-        if item.quote not in text_by_id[item.evidence_id]:  # 必须在指定ID的原文中精确找到该连续片段。
+        location = _locate_evidence_quote(text_by_id[item.evidence_id], item.quote)  # 定位原文，表示层匹配也必须能映射回真实连续片段。
+        if location is None:  # 完整文本不匹配时继续使用原来的拒绝语义。
             results["status"] = "error"  # 标记原句无法回查。
             results["error"] = f"Quote not found in evidence: {item.evidence_id}"  # 保存引用定位失败原因。
             return results  # 不修改引用内容，也不继续将其标记为成功。
+        quote_matches.append({"quote_index": quote_index, "evidence_id": item.evidence_id, **location})  # 程序生成位置，不让模型猜字符坐标。
 
     results["status"] = "ok"  # 表示审查结果的格式和引用校验通过。
     results["review"] = schema_response.model_dump()  # 把Pydantic审查对象转换成普通字典。
     results["review_candidate"] = None  # 成功结果已保存在review中，不重复保存同一份内容。
+    results["quote_matches"] = quote_matches  # 所有引用通过后一次性保存原句及位置。
     return results  # 返回完整结果，避免函数隐式返回None。
     
 def iter_answer_reviews(answer_records, *, llm):  # 接收原回答记录，逐题产出审查记录。
@@ -164,6 +211,8 @@ def iter_answer_reviews(answer_records, *, llm):  # 接收原回答记录，逐�
                     "status": "error",
                     "review": None, 
                     "review_candidate": None,  # 接口异常没有结构化候选，不伪造模型返回内容。
+                    "quote_matches": [],  # 未取得响应时没有可验证的原文位置。
+                    "quote_match_policy": "html_entities_nbsp_v1",  # 与单题输出记录相同定位策略。
                     "usage_metadata": None,
                     "response_metadata": None,
                     "error": f"{type(exc).__name__}:{exc}"
