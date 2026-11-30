@@ -121,6 +121,16 @@ RAG唯一失败pubmedqa:25255719为APITimeoutError: Request timed out.，QA等�
 
 本轮直接以history首轮作为同轮停止后的对照，不能从旧真实455／499或旧候选离线490／499计算重试收益。公开QA答案与384／500 Accuracy保持；这次证明的是有预算的审查输出修正与成本可观测性，未实现检索补查、原答案修订或独立医学正确性验证。报告results/pubmedqa_answer_review_graph_dev_500_01_validation.json保留9题逐轮明细、原文映射及原件身份；助手只做只读验收，新增API0。
 
+### 2026-12-01：答案修订的研究核对与开发协议（尚未实现）
+
+用户明确要求接续答案纠错后，先完成审查→答案修订→再审查，再继续检索补查。参考[Self-Refine论文v2](https://arxiv.org/abs/2303.17651v2)和[作者实现](https://github.com/madaan/self-refine)：原仓库将生成、反馈、基于旧输出及反馈的迭代分开，[迭代示例](https://github.com/madaan/self-refine/blob/main/src/commongen/task_iterate.py)已读，仓库[Apache-2.0许可](https://github.com/madaan/self-refine/blob/main/LICENSE)已核对。本项目仅参考概念，未复制源码／提示词或引入其任务数据。相关[ICLR 2024研究](https://arxiv.org/abs/2310.01798v2)在其推理任务中发现内部自纠可能退步，不能把方法名或审查标签当正确性保证。
+
+沿用现有作者发布PubMedQA500开发题与原Top-32 MedRAG证据，不新增合成题、不下载新数据。PubMedQA作者仓库[MIT声明](https://github.com/pubmedqa/pubmedqa/blob/master/LICENSE)已复核；原PubMed摘要的使用边界继续沿用既有记录，不据仓库软件许可推断所有正文版权。14条修订候选由固定审查文件中status=ok且明确不自洽选出，不用gold选题；未选中486条保留原预测或原失败。先单题联调，然后全部14题生成一次候选并用原审查图复核；采用门控预先固定为生成成功＋新审查可用＋明确自洽＋supported或partial，否则保留原答案并记录原因。partial标签仍保留。原答案、候选、再审查、最终选择及全部用量分别保存。
+
+答案修订预算1次与审查输出校验预算2次分开；复用已完成原审查，不将其历史成本冒写成本轮新调用。最终回到同一500题，用原评分函数报告前后Accuracy／Macro-F1、错转对／对转错、选项变化／仅理由变化及额外成本，不用审查模型看到的gold进行选择，也不以审查自洽代替公开标签评分。MIRAGE最终测试未用。本阶段固定原证据，用以单独检验修订作用；定向补查后续再作为独立改动。
+
+当前实际只在原answer_multiple_choice准备可选feedback参数、检查和占位：两种原模式固定响应输出／消息保持，492份真实可用审查都匹配新参数格式；单题修订提示词、节点、门控、批量和真实评测仍未实现。记录results/answer_revision_feedback_preparation_01.json，真实API0。核心业务由用户写，助手仅准备格式及文档，不因本地检查声称有任何答案准确率提升。
+
 ## 2026-11-27：检索语料也只采用公开发布的数据集
 
 用户已删除项目自行采集解析的v3语料，后续不恢复；检索语料同样采用原作者公开发布、来源与版本可核查的数据集。原783847片段及采集流程只保留历史，不属于当前已接入语料。撤回基于data/v3/evidence.jsonl的3题真实联调计划，没有执行或创建完整准备记录。独立PubMedQA官方开发池及500题闭卷成绩保留，MIRAGE7663继续为最终评测。

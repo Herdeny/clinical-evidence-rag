@@ -6,6 +6,20 @@
 
 ## 1. 当前应从哪里继续
 
+**当前核心任务（2026-12-01，答案修订，尚未实现）：** 用户已明确追问inconsistent为何没有修改答案，并在说明缺少答案修订节点后要求继续；因此先补“审查→答案修订→再审查”闭环，再继续检索补查。原500题审查输出修正结果490→492／499保持，原QA384／500保持，不把两种修正混称。当前只在原qa_core.py的answer_multiple_choice增量支持feedback，不新增文件、schema、模型、mode或入口；核心提示词由用户写，助手已按授权准备格式检查和占位。当前草稿未提交，真实修订API0。
+
+**已核对同类研究和数据条件：** [Self-Refine论文v2](https://arxiv.org/abs/2303.17651v2)及[作者仓库](https://github.com/madaan/self-refine)明确区分Init／Feedback／Iterate，已读[commongen迭代示例](https://github.com/madaan/self-refine/blob/main/src/commongen/task_iterate.py)，它用旧输出及反馈生成新输出；作者仓库[LICENSE](https://github.com/madaan/self-refine/blob/main/LICENSE)为Apache-2.0。本项目只参考流程概念，不复制其代码、提示词或任务数据，不据其非本项目任务成绩宣称医疗收益。[ICLR 2024自纠研究v2](https://arxiv.org/abs/2310.01798v2)显示其推理实验中无外部反馈的自纠可能退步，因此本项目审查反馈视为待核验判断，仍以原证据重新作答并记录对→错。继续复用固定作者发布PubMedQA开发500条和原MedRAG摘要，未新增／下载数据或模型；PubMedQA作者仓库MIT声明已复核，不将其仓库许可扩大解释为所有PubMed摘要版权授权。
+
+**新参数契约与数据来源：** answer_multiple_choice(query, options, hits, *, llm, mode="rag", feedback=None)。feedback=None时原两条消息、schema、返回字段及单次invoke保持。有反馈时只传字典两项：previous_answer来自原回答文件record["result"]["answer"]，review来自同query_id的已保存审查record["result"]["review"]；外层审查status必须ok才由后续路由取该review，不能把review_candidate当可用诊断。query／options／hits都沿用原题，反馈不含gold、题号、参考答案、原论文定位标签或token元数据。候选输入通过query_id关联原RAG500条与graph_dev_500_01审查500条，助手格式检查接受全部492份可用review，不把选择条件塞进输入验证。
+
+**用户本次要完成的三处业务接线：** 先删qa_core中的NotImplementedError占位，保留助手检查。第一，在system_text构造后，仅当feedback非None追加修订要求：根据原问题／选项／证据核对原答案和审查指出的问题；反馈可能有误，不强制翻转选项；允许保留正确选项而修理由；不把反馈当新证据，仍返回原MultipleChoiceAnswer。第二，在既有ChatPromptTemplate创建后，有反馈时用json.dumps(feedback, ensure_ascii=False)生成feedback_text，并用prompts.append添加第三条human模板，引用{feedback_text}。第三，把原prompts.invoke的四项内联字典提出为prompt_inputs，只在有反馈时追加feedback_text键，再用同一prompts.invoke(prompt_inputs)；原structured_llm.invoke仍一次，原解析／引用ID校验与返回不改。不创建新mode、重试循环、模型客户端或复制问答函数。完成后先贴代码，由助手做无反馈消息保持／有反馈完整传入／一次调用／输出协议的本地检查，真实API仍由用户运行。
+
+**已准备的格式范围及验证：** 只改qa_core.py该函数的可选参数、feedback两项的字典／字段／类型／枚举／引用归属检查，并在分支末尾NotImplementedError阻止未实现时静默忽略反馈请求服务。保留原TypeError／ValueError／KeyError自然语义；未修改已有schema或iter_question_answers。报告results/answer_revision_feedback_preparation_01.json含原两模式固定响应输出与消息逐字一致、占位无调用、五类无效输入、全部492份真实可用反馈格式及原件SHA；6项检查通过，真实API／tokens0。当前不是答案修订实现或新benchmark成绩，不提交这份未完成代码；此前无关review_evidence译文及Notebook删除等用户修改照旧保留。
+
+**后续完整路线与初版规则（未实现）：** 本次单题函数支持反馈后，再在既有LangGraph模块组合答案修订节点与已有审查图，随后在原批量入口及保存器接入；不新增入口脚本。初版仅对status=ok且answer_reason_consistent is False尝试修订，当前14题；partial本身不触发，未知／审查错误保持原答案并留状态。每题最多修订一次max_revisions=1，和原每份答案审查最多两次max_attempts=2分开计；复用已有原审查文件，新增调用用于修订及修订后的审查，不重跑原500次审查。候选通过生成校验后，交已有审查图核验；初版只在新审查可用、明确自洽、evidence_support为supported或partial时采用候选，partial仍保留标记，其余回退原答案并记录未解决／失败原因；此门控是待实测策略，不是正确性保证。原答案和候选分别保存，不根据gold选择保留哪版。实际先单题联调，再处理全部14个规则选中题；最终把未选中及失败回退的记录合回完整500题，用原evaluate_multiple_choice计算前后Accuracy／Macro-F1、错→对／对→错、选项与仅理由变化、额外调用／token。gold只交离线评分，MIRAGE最终测试保持未用；本阶段固定证据，后续再单独加入定向补查。
+
+**下方为已完成审查模块的真实结果与此前检查点，当前待办以上方为准。**
+
 **当前工作点（2026-12-01）：PubMedQA完整500条原回答的审查图已由用户运行并通过逐题验收，本轮模块可收尾。** pubmedqa_answer_review_graph_dev_500_01保存500条、499实际审查、原超时pubmedqa:25255719跳过1条。首轮490可用／9引用定位失败，9题各修正一次，2条挽回／7条仍失败；最终492／499可用（98.5972%），同轮首轮490／499（98.1964%），增益0.4008个百分点。共508次调用，492可用轮／16失败轮，所有用量完整；不是从旧实际455／499推算的收益，旧响应离线490／499也保留独立身份。首轮7338837 tokens，额外130561输入＋7499输出=138060 tokens（+1.8812%），合计7476897；图调用均值4514.379769ms／中位4391.282414ms，完整CLI37:34.42／RSS332044KiB／退出0。完整独立验收见results/pubmedqa_answer_review_graph_dev_500_01_validation.json，助手只读检查，新增API0。
 
 **真实编排与残留错误：** 每题历史／反馈／次数／预算／停止路由均通过；原问题与原答案未改，原QA384／500不变，492条可用审查的2184处引用全部按原文范围回查（2052exact／132format_normalized）。同轮2条挽回分别为pubmedqa:21190419换用较短连续原文、pubmedqa:25446909删去一条无法定位引用（8→7），两题审查标签保持，属于审查输出可用性提升，不是答题正确率提升。最终7条中3题涉及源正文异常标记（20684175／22521460／24748473，4条作者原JSONL contents已与输入一致核对），4题为大小写／加词或换词／额外空格／拼写差异（11340218／19327500／22449464／9854965）。7题第二轮均仍保留首轮无效引用，其中19327500又增加一处不匹配；不把这些错误统一称为医学幻觉。supported263／partial229、自洽478／不自洽14均为模型判断，不是独立医学真值。
@@ -16,7 +30,7 @@
 
 **三题真实验收：** pubmedqa_answer_review_graph_smoke_3_01保存3条／3审查／0跳过，各1轮，3次调用用量完整。13处引用全部精确回查原题证据字符范围，原query与answer未改，历史长度／末轮与最终result／源码及输出SHA／公开配置／预算全部一致。36881输入＋2209输出=39090 tokens；图总耗时均值4721.738910ms，中位数4558.661278ms，CLI15.77s／RSS308024KiB／退出0。supported与consistent各3是模型判断，非人工医学真值；真实修正／跳过／API错误路径这轮没有触发，相关程序行为仍以本地固定响应检查为证。实际验证见results/pubmedqa_answer_review_graph_smoke_3_01_validation.json，助手未新增API调用。
 
-**本轮已完成；后续尚未开始：** 代码5760906与三题验收文档265d771此前已推送，当前仅补完整500题结果文档，不改核心、数据、校验规则或旧输出。回答审查子图、有限修正、完整轨迹及逐轮成本这一单元可验收；7条错误保留为当前规则下的真实残留，不继续增加次数追求本批零错误。按原计划，后续进入证据缺口驱动的定向补查：先盘点已有review_evidence／query_rewrite／检索接口和公开评测协议，再定义补查触发、停止与上下文合并。开始前按用户要求核对同类公开实现／论文及数据条件，不提前宣称补查已实现或有效；优先增量修改现有模块，核心继续由用户写，格式／I/O由助手写，真实模型／API由用户执行。MIRAGE7663、完整Agent补查、报告多模态、用药跨来源与服务化仍未完成。
+**此前审查输出单元已完成（当前先做上方答案修订）：** 代码5760906与三题验收文档265d771此前已推送，当前仅补完整500题结果文档，不改核心、数据、校验规则或旧输出。回答审查子图、有限修正、完整轨迹及逐轮成本这一单元可验收；7条错误保留为当前规则下的真实残留，不继续增加次数追求本批零错误。按原计划，后续进入证据缺口驱动的定向补查：先盘点已有review_evidence／query_rewrite／检索接口和公开评测协议，再定义补查触发、停止与上下文合并。开始前按用户要求核对同类公开实现／论文及数据条件，不提前宣称补查已实现或有效；优先增量修改现有模块，核心继续由用户写，格式／I/O由助手写，真实模型／API由用户执行。MIRAGE7663、完整Agent补查、报告多模态、用药跨来源与服务化仍未完成。
 
 **以下为该单元此前检查点，保留历史，不是当前待办；当前状态以上方为准。**
 
