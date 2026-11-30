@@ -101,6 +101,7 @@ def review_answer(query, options, answer, hits, *, llm):
         "original_answer": answer,  # 保留原答案，不修改它。
         "status": None,  # 等解析与引用校验完成后再确定状态。
         "review": None,  # 成功时再放入审查结果字典。
+        "review_candidate": None,  # 只在输出校验失败时保留未通过的结构化候选，供排查原始引用。
         "usage_metadata": raw_response.usage_metadata,  # 保留真实用量，字段名注意拼写。
         "response_metadata": raw_response.response_metadata,  # 使用原响应的正确属性名。
         "error": None,  # 失败时记录具体原因。
@@ -110,6 +111,8 @@ def review_answer(query, options, answer, hits, *, llm):
         results["status"] = "error"
         results["error"] = str(responses["parsing_error"]) if responses["parsing_error"] else "No structured parsing results were obtained"
         return results
+
+    results["review_candidate"] = schema_response.model_dump()  # 在校验前保留候选，任何校验失败返回时都不会丢失原引用。
     
     if not schema_response.reason.strip():  # Pydantic的最小长度不能排除只有空格的理由。
         results["status"] = "error"  # 将无效审查标记为错误。
@@ -137,6 +140,7 @@ def review_answer(query, options, answer, hits, *, llm):
 
     results["status"] = "ok"  # 表示审查结果的格式和引用校验通过。
     results["review"] = schema_response.model_dump()  # 把Pydantic审查对象转换成普通字典。
+    results["review_candidate"] = None  # 成功结果已保存在review中，不重复保存同一份内容。
     return results  # 返回完整结果，避免函数隐式返回None。
     
 def iter_answer_reviews(answer_records, *, llm):  # 接收原回答记录，逐题产出审查记录。
@@ -159,6 +163,7 @@ def iter_answer_reviews(answer_records, *, llm):  # 接收原回答记录，逐�
                     "original_answer": original_result["answer"],
                     "status": "error",
                     "review": None, 
+                    "review_candidate": None,  # 接口异常没有结构化候选，不伪造模型返回内容。
                     "usage_metadata": None,
                     "response_metadata": None,
                     "error": f"{type(exc).__name__}:{exc}"

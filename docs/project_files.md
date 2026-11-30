@@ -1,6 +1,6 @@
 # 现在应该看哪些文件
 
-**当前用户任务：亲自运行pubmedqa_answer_review_dev_500_01。** 原CLI三路接线已完成，7项本地检查通过；入口9项／批量9项／保存10项结论保留。原500条RAG回答指纹一致，499ok／1原失败，计划审查499并保留1条跳过；五件输出未存在，preparation仅prepared_not_executed且命令bash -n通过。实际模型/API由用户执行，助手尚未运行；本轮记录审查判断和原句校验，不生成修订后的Accuracy或新医学真值。运行命令直接写在聊天，完整参数／身份见PROJECT_CONTEXT.md及results/pubmedqa_answer_review_dev_500_01_preparation.json。
+**当前用户任务：运行pubmedqa_answer_review_quote_diagnostic_5_01五条新诊断。** 首次全量审查500条已核验：499执行／1跳过，397可用／102错误（101原句不匹配、1JSON解析），1687可用引用精确定位，原答案384/500不变。原失败记录丢失候选引用，助手已仅增加review_candidate留存并通过6项本地检查，严格校验和提示词未改；不能恢复旧quote，也未证明质量改善。原公开开发池前5条定位失败记录已原样准备为_inputs.jsonl，参数／父SHA见_preparation.json，尚未执行。用户亲自运行，助手随后比对候选与证据，不新增入口脚本。
 
 PubMedQA开发池已由用户亲自准备并通过实际核查：固定原作者提交1cbae8e，1000专家题减官方500测试得到500开发，MIRAGE测试ID／全题库规范化题干／记录中参考PMID交集均0。读取shape=(500,4)，标签yes／no／maybe为276／169／55；已有数据加载器直接复用。真实日志／资源及数据指纹见results/pubmedqa_development_prepare_01_validation.json，没有模型成绩。原准备记录保留历史状态；PR #1已合并，一次性例外结束，本轮恢复main提交推送。
 
