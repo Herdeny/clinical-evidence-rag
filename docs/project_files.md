@@ -8,6 +8,12 @@
 
 最新复查：反馈消息接线已完成，说明已包含上轮失败修正／非新证据／保留原答案及引用约束，七项离线消息流检查全部通过，原无反馈消息逐字保持、单次invoke、完整反馈及引用拒绝保持。见results/review_feedback_message_validation_02.json；01保留修订前状态。没有真实API或图执行。下一段是在原模块由用户写answer_review_node，助手处理状态格式检查及公共API错误结果，原批量入口暂不切换。
 
+反馈接线14d75cf已推送main。当前工作区在原evidence_review.py准备了answer_review_node状态检查及NotImplementedError占位，用户将写一次审查／反馈／计时／历史和局部返回。助手另将原批量错误字典抽为_review_api_error_result供两处复用，本地超时替身确认原输出保持；没有新文件或真实调用。节点主体与图尚未实现，本段未提交，具体任务见PROJECT_CONTEXT.md节点主体说明。
+
+当前节点草稿已由用户填写但未通过：首轮KeyError('attemps')，修正轮KeyError('review_candidata')；feedback未组装、finally中构造与返回掩盖异常、只返回单条历史而未返回三字段状态更新。用户集中修订后复查，原变量名不作验收条件。results/review_node_review_01.json记录本地替身观察，真实API为0，当前仍不提交或接图。
+
+**当前验收已完成：** 用户修订后的answer_review_node通过九项本地检查（results/review_node_validation_01.json）：首轮及修正轮反馈／次数／完整历史、超时与解析失败的成本保留、编程异常传播、预算限制及输入不变均通过。助手只统一单轮序号键attempt。检查8次本地替身调用，真实API与tokens均0；不是图执行或模型效果。下一步接LangGraph，用户已选择升级现有all-in-rag环境；先核对LangChain各包及OpenAI1.x的反向依赖并给用户固定版本安装命令，助手不代安装。
+
 PubMedQA开发池已由用户亲自准备并通过实际核查：固定原作者提交1cbae8e，1000专家题减官方500测试得到500开发，MIRAGE测试ID／全题库规范化题干／记录中参考PMID交集均0。读取shape=(500,4)，标签yes／no／maybe为276／169／55；已有数据加载器直接复用。真实日志／资源及数据指纹见results/pubmedqa_development_prepare_01_validation.json，没有模型成绩。原准备记录保留历史状态；PR #1已合并，一次性例外结束，本轮恢复main提交推送。
 
 **最新验收：load_mirage_dataset已通过离线读取验证。** 全量(7663,4)与7663项答案字典、五任务数量／顺序、原文／选项／答案保真、唯一ID和独立gold均通过；空与未知任务名正确拒绝，三份原件及旧函数AST未变。既有BEIR的9项测试通过；没有模型／API调用。验证保存在本地results/mirage_loader_validation_01.json，先前review_01／02保留。按用户仅本次要求通过codex/mirage-dataset-loader分支创建PR后直接合并；后续恢复原提交同步方式。

@@ -240,6 +240,66 @@ def choose_review_action(review_result, *, attempts, max_attempts=2):  # 决定�
     return "stop"  # 预算耗尽或没有候选的API／解析失败均停止本次审查流程。
 
 
+def _review_api_error_result(query, answer, exc):  # 复用原批量审查的接口错误结果，避免节点再次复制同一组字段。
+    return {  # 只整理已发生的接口错误，不调用模型或发起重试。
+        "original_query": query,  # 保留出错调用对应的原问题。
+        "original_answer": answer,  # 保留被审查的原答案。
+        "status": "error",  # 接口没有返回可用审查。
+        "review": None,  # 不伪造成功审查内容。
+        "review_candidate": None,  # 未取得结构化响应时没有候选。
+        "quote_matches": [],  # 没有可验证的原文定位。
+        "quote_match_policy": "html_entities_space_separators_v2",  # 与单题审查采用同一定位策略名称。
+        "usage_metadata": None,  # 未取得用量时记为未知，而非零。
+        "response_metadata": None,  # 不编造服务端响应信息。
+        "error": f"{type(exc).__name__}:{exc}",  # 沿用原错误类别和说明格式。
+    }  # 原批量函数与随后图节点共用这一返回结构。
+
+
+def answer_review_node(state: AnswerReviewState, *, llm):  # LangGraph审查节点：完成一次审查并返回局部状态更新。
+    if type(state) is not dict: raise TypeError("state must be a dictionary")  # TypedDict状态在运行时使用普通字典。
+    attempts = state["attempts"]  # 读取已经完成的审查次数。
+    max_attempts = state["max_attempts"]  # 读取本题允许的总次数。
+    if type(attempts) is not int or type(max_attempts) is not int: raise TypeError("attempts and max_attempts must be integers")  # 次数不接受布尔值或其他类型。
+    if attempts < 0 or max_attempts < 1: raise ValueError("invalid review attempt counts")  # 节点首次执行前允许已完成次数为零。
+    if attempts >= max_attempts: raise ValueError("review attempt budget exhausted")  # 预算耗尽的状态不能再启动调用。
+    history = state["review_history"]  # 读取已经保存的各轮记录。
+    if type(history) is not list: raise TypeError("review_history must be a list")  # 历史记录使用列表。
+    previous_result = state["review_result"]  # 首轮为None，后续为上一轮完整审查返回。
+    if previous_result is not None and type(previous_result) is not dict: raise TypeError("review_result must be a dictionary or None")  # 不把字符串等当作上轮结果。
+    if attempts > 0 and previous_result is None: raise ValueError("previous review result is required after an attempt")  # 修正轮必须有可读取的上轮结果。
+    
+    feedback=None
+    if attempts > 0: # 之前已经审查过
+        error = previous_result["error"]
+        review_candidate = previous_result["review_candidate"] # ?
+        feedback = {  # 组成传给本轮审查的修正材料。
+            "error": error,  # 上轮失败原因。
+            "review_candidate": review_candidate,  # 上轮未通过校验的候选。
+        }  # 后面的review_answer调用会收到这个字典。
+        
+    try:
+        review_start = perf_counter()
+        review_result = review_answer(state["query"], state["options"], state["answer"], state["hits"], llm=llm, feedback=feedback)
+    except APIError as exc:
+        review_result = _review_api_error_result(state["query"], state["answer"], exc)  # 整理接口失败结果，未知用量保留为None。
+    finally:
+        review_latency_ms = (perf_counter() - review_start) * 1000
+    review_history = {
+        "attempt": attempts + 1,  # 单条历史记录使用本轮序号，区别于状态中的总次数attempts。
+        "feedback": feedback,
+        "result": review_result,
+        "review_latency_ms": review_latency_ms
+    }
+    
+    return {
+        "attempts": review_history["attempt"],  # 状态计数与刚保存的本轮序号一致。
+        "review_result": review_result,
+        "review_history": history + [review_history]
+    }
+
+
+
+
 def iter_answer_reviews(answer_records, *, llm):  # 接收原回答记录，逐题产出审查记录。
     for record in tqdm(answer_records, desc="审查回答"):
         original_result = record["result"]
@@ -255,18 +315,7 @@ def iter_answer_reviews(answer_records, *, llm):  # 接收原回答记录，逐�
             try:
                 review_result = review_answer(original_result["original_query"], record["options"], original_result["answer"], record["hits"], llm=llm)
             except APIError as exc:
-                review_result = {
-                    "original_query": original_result["original_query"],
-                    "original_answer": original_result["answer"],
-                    "status": "error",
-                    "review": None, 
-                    "review_candidate": None,  # 接口异常没有结构化候选，不伪造模型返回内容。
-                    "quote_matches": [],  # 未取得响应时没有可验证的原文位置。
-                    "quote_match_policy": "html_entities_space_separators_v2",  # 与单题输出记录相同定位策略。
-                    "usage_metadata": None,
-                    "response_metadata": None,
-                    "error": f"{type(exc).__name__}:{exc}"
-                }
+                review_result = _review_api_error_result(original_result["original_query"], original_result["answer"], exc)  # 共用原接口错误字段，原批量流程仍只调用一次。
             finally:
                 review_latency_ms = (perf_counter() - review_start) * 1000 
         

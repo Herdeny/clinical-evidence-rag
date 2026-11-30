@@ -85,6 +85,16 @@
 
 **反馈接线现已完成并通过本地验收：** 用户补齐追加消息的修正要求、候选非新证据及原答案／连续引用约束；源码SHA=5ba606fb3e5cab3a974f95b199ddc4c85b74dc7346d61d7b8112f7f959bc157d，报告results/review_feedback_message_validation_02.json。原七项行为检查全部通过，提示词语义人工确认，不通过关键词测试要求固定措辞。与已提交无反馈函数相比，首轮实际消息逐字保持；带反馈时原两条消息保持，只增加一条human，候选中的中文／嵌套字典／花括号完整保留；每次一次invoke，无输入修改或跨调用反馈污染，定位失败仍error并保留候选。没有真实模型调用、tokens或修正成功率，不称图或自动重试已实现。当前下一段是原模块新增answer_review_node(state: AnswerReviewState, *, llm)，由用户实现单次审查、反馈选取、次数及history局部更新；助手处理状态格式检查和复用API错误结果，图接线及安装仍待完成。
 
+**已同步及当前节点草稿：** 反馈接线提交14d75cf已推送main。随后助手在同一模块准备answer_review_node的签名及状态格式检查，合法值检查在调用前阻止预算耗尽；末尾NotImplementedError明确标记用户待写主体，不是已完成节点。同时将原iter_answer_reviews中APIError字典机械抽取为_review_api_error_result(query, answer, exc)，供原批量与节点复用，不新增文件。实际APITimeoutError本地替身对照原提交迭代函数，除计时外输出逐字段保持，未知usage仍None，真实API为0。此节点单元草稿暂未提交，原批量仍单次执行、未使用节点或图。
+
+**本轮交给用户的节点主体任务：** 使用已读取的attempts／previous_result／history。首次feedback=None；后续由previous_result的error与review_candidate组装反馈。用perf_counter包住一次review_answer，参数来自state的query／options／answer／hits及注入llm，传feedback；仅捕获APIError并调用上述公共辅助整理结果，其他编程异常自然抛出，finally计算毫秒。已返回成功或可记录接口错误后，完成次数为attempts+1；新增历史记录含attempt／feedback／result／review_latency_ms，保留每轮完整结果及原始用量。返回局部状态字典，仅更新attempts、review_result、review_history；历史使用旧列表加新单项，不原地修改state或history。节点不写文件、不建立客户端、不路由或循环，不改原答案／证据。首轮0→1、修正轮1→2且首轮记录保留、API超时记录error候选None及未知成本、解析失败不丢记录，是后续本地验收范围。随后条件边复用choose_review_action；最终汇总必须累计history各轮成本，不能把最新result的用量伪改为总量或只统计最后一次。
+
+**节点草稿首次复查，尚未通过：** 用户已写调用及APIError分支，实际源码SHA=ff46d978622d45ff03c08d2d19052d8fc00e85150f61b385bf9252cdbec5112e。本地替身首轮调用一次后KeyError('attemps')；正常修正状态在调用前KeyError('review_candidata')；模拟编程ValueError被finally中KeyError('attemps')覆盖。报告results/review_node_review_01.json，无真实API或tokens，输入未修改。源码还有两项独立逻辑缺口：仅提取error／候选但未组装feedback，始终传None；将单条历史字典直接作为节点返回，未返回attempts／review_result／review_history三字段或保留旧history。由用户集中修订：拼写review_candidate、state计数attempts、历史单条序号attempt；组装feedback；finally仅计时，将历史构造和return移到try/except/finally之后，保证未捕获异常自然抛出；完整状态更新三字段及history+[本轮字典]。不要求内部变量改名，不调整异常类别，不进入图接线／真实运行；仍属改错阶段暂不提交。以上为代码修订，不登记为新增工程案例。
+
+**审查节点已由用户完成并通过本地验收：** 已正确组装修正反馈、finally仅计时、返回三字段局部更新并使用history+[本轮记录]保留全部历史。助手仅把单条历史的attemps及其引用统一为事先约定的attempt，未改业务流程；源码SHA=3560b871f8c85392e2f68273cc44c3204fc329639e247d20b2dc8db77c0abd3f。报告results/review_node_validation_01.json的九项检查全部通过：首轮0→1／done；失败返回retry、后续1→2／done并完整传入上轮候选；首轮超时保留未知用量并stop；第二轮超时仍保留第一轮已知用量；解析失败保留已知用量且stop；编程ValueError原样向外抛出；预算耗尽不发起第三次调用；输入不变、完整结果与耗时保留；每个节点执行一次invoke。检查使用8次固定本地客户端替身，无真实API／tokens，不是LangGraph运行或模型修正效果。原批量函数仍未切换到图，图构建和成本汇总适配尚待完成。
+
+**用户已明确依赖环境选择：升级现有all-in-rag环境。** 接入新版LangGraph需要从当前langchain-core0.3.71升级相关LangChain包，用户选择沿用/home/wzh/miniforge3/envs/all-in-rag，不新建项目环境。助手只读核查当前全部相关反向依赖及官方PyPI元数据，安装仍由用户在终端执行；项目内cache/pip保存安装缓存，记录升级前版本／固定候选／解析与安装报告。升级前python -m pip check结果为No broken requirements found；现有llama-index-llms-openai0.4.7要求openai<2，是必须纳入版本选择的实际约束，不能只升级langchain-core制造冲突。固定升级组合仍在核实，未执行任何安装或环境修改。
+
 Qdrant仍为Dense检索的计划后端；Lucene当前作为公开BM25参照路线。Qdrant本身也支持BM25／稀疏／混合检索，不声称其只能做Dense，也不因已装Pyserini就认定长期双后端必须保留；实际Qdrant尚未安装／实测。
 
 以下“未固定revision”、首分片待下载、依赖待安装和v3待运行描述为此前检查点；当前以上方实收、安装及索引验收、Lucene适配器任务为准。
