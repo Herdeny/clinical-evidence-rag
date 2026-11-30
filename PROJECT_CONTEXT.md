@@ -79,7 +79,11 @@
 
 **用户追问“为什么不直接用LangGraph”的澄清：** TypedDict就是将传给StateGraph的业务状态schema，不是临时替代框架，也不先实现手工循环。上一轮把状态类孤立为单独交付，未清楚说明与图的连接；后续以可执行审查图为完整工作单元，安装／状态／审查节点／条件边／compile和本地验证连续讲清楚，用户仍可分段写代码。状态字段设计继续复用，既有单题函数和纯路由接入图，不重复实现。LangGraph版本仍未确定，不能把官网API示例当成本机已可运行。
 
-**当前图接入单元的下一段，尚未实现：** 用户在原review_answer增加可选关键字feedback=None，反馈字典只含上轮error和review_candidate。参数／格式检查由助手按长期授权处理，用户编写将反馈加入提示词的业务逻辑；feedback=None时旧消息和调用行为保持，有反馈时在原四份材料之后追加一条独立human消息，传入json.dumps后的feedback_text，说明它是待修正的上一轮审查而非新证据，不改变原答案／证据或放宽引用规则。保持一次invoke及完整原返回，函数不自重试；条件边、次数和历史由随后LangGraph节点承担。已核对本机ChatPromptTemplate.append(message)可用。先验证无反馈／带反馈消息路径及一次调用，再连接节点和图，真实调用仍由用户运行。
+**当前图接入单元的下一段，业务尚未实现：** 已验收状态定义提交1d3001a并推送main后，助手按长期格式检查授权在原review_answer准备可选关键字feedback=None及类型／必需字段／失败原因非空检查；反馈字典约定只提供上轮error和review_candidate，缺字段保留KeyError，类型错误TypeError，空原因ValueError。此部分仍是未完成工作区草稿，不能称反馈已经进入模型输入。用户接下来编写提示词接线：feedback=None时旧消息和调用行为保持，有反馈时在原四份材料之后追加一条独立human消息，传入json.dumps后的feedback_text，说明它是待修正的上一轮审查而非新证据，不改变原答案／证据或放宽引用规则。保持一次invoke及完整原返回，函数不自重试；条件边、次数和历史由随后LangGraph节点承担。已核对本机ChatPromptTemplate.append(message)可用。先验证无反馈／带反馈消息路径及一次调用，再连接节点和图，真实调用仍由用户运行。
+
+**反馈提示词接线复查，仍属本单元修订：** 用户已完成prompts_inputs及可选反馈的json.dumps／prompts.append／invoke，未要求将其变量名改成示例中的prompt_inputs。源码SHA=1e8a7e1b9a8d751f6a173fa7c12119102421622cb86c2d680619323f269c49de。7项离线消息流检查通过：无反馈两消息逐字等于HEAD、有反馈追加一条human且原四份材料保持、中文／嵌套候选／花括号完整传入、每次仅一次invoke、不修改输入或污染后续调用、原返回及错误引用拒绝保持。报告results/review_feedback_message_validation_01.json，替身用量不是实际消耗，真实API与tokens均0。当前唯一待补是追加消息只有“Feedback:{feedback_text}”标签，尚未明确这是上轮失败审查的修正材料、不是新证据、仍须按原引用约束审查且不重新回答。由用户补这条消息的说明后复查，不新增校验规则，不进入节点接线或真实调用，改错阶段暂不提交。
+
+**反馈接线现已完成并通过本地验收：** 用户补齐追加消息的修正要求、候选非新证据及原答案／连续引用约束；源码SHA=5ba606fb3e5cab3a974f95b199ddc4c85b74dc7346d61d7b8112f7f959bc157d，报告results/review_feedback_message_validation_02.json。原七项行为检查全部通过，提示词语义人工确认，不通过关键词测试要求固定措辞。与已提交无反馈函数相比，首轮实际消息逐字保持；带反馈时原两条消息保持，只增加一条human，候选中的中文／嵌套字典／花括号完整保留；每次一次invoke，无输入修改或跨调用反馈污染，定位失败仍error并保留候选。没有真实模型调用、tokens或修正成功率，不称图或自动重试已实现。当前下一段是原模块新增answer_review_node(state: AnswerReviewState, *, llm)，由用户实现单次审查、反馈选取、次数及history局部更新；助手处理状态格式检查和复用API错误结果，图接线及安装仍待完成。
 
 Qdrant仍为Dense检索的计划后端；Lucene当前作为公开BM25参照路线。Qdrant本身也支持BM25／稀疏／混合检索，不声称其只能做Dense，也不因已装Pyserini就认定长期双后端必须保留；实际Qdrant尚未安装／实测。
 

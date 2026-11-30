@@ -77,7 +77,15 @@ class AnswerReviewState(TypedDict):
     review_result: dict | None
     review_history: list[dict]
 
-def review_answer(query, options, answer, hits, *, llm):
+def review_answer(query, options, answer, hits, *, llm, feedback=None):  # 可选接收上一轮审查反馈，单次调用仍只负责一次审查。
+    if feedback is not None:  # 首轮不提供反馈，原有调用方式继续有效。
+        if type(feedback) is not dict: raise TypeError("feedback must be a dictionary")  # 反馈必须是结构化字典。
+        feedback_error = feedback["error"]  # 缺少上轮失败原因时保留原生KeyError。
+        feedback_candidate = feedback["review_candidate"]  # 缺少上轮候选时保留原生KeyError。
+        if type(feedback_error) is not str: raise TypeError("feedback error must be a string")  # 失败原因使用字符串。
+        if not feedback_error.strip(): raise ValueError("feedback error is blank")  # 空白信息无法说明修正目标。
+        if type(feedback_candidate) is not dict: raise TypeError("feedback candidate must be a dictionary")  # 无结构化候选的错误不进入此修正路径。
+
     if type(query) is not str: raise TypeError("query must be a string")  # 问题必须是字符串。
     if not query.strip(): raise ValueError("query is blank")  # 拒绝空字符串及纯空白问题。
     if type(options) is not dict: raise TypeError("options must be a dictionary")  # 选项必须是字典。
@@ -138,12 +146,20 @@ def review_answer(query, options, answer, hits, *, llm):
     include_raw=True,  # 保留原响应、用量和解析错误。
 )  # 随后调用invoke取得审查结果。
     
-    messages = prompts.invoke({  # 将实际材料填进模板，只生成消息，不请求模型。
-    "query": query,  # 填入原问题。
-    "option_text": option_text,  # 填入选项文本。
-    "answer_text": answer_text,  # 填入待审查答案。
-    "context_text": context_text,  # 填入实际证据。
-})  # 得到已经包含四份材料的消息对象。
+    
+    
+    prompts_inputs = {
+        "query": query, # 原问题文本
+        "option_text": option_text, # 原选项文本
+        "answer_text": answer_text, # 原答案文本
+        "context_text": context_text, # 实际证据文本
+    }
+    
+    if feedback is not None:
+        prompts_inputs["feedback_text"] = json.dumps(feedback, ensure_ascii=False)
+        prompts.append(("human", "这是上一轮未通过校验的审查结果及失败原因，请根据失败原因重新核对并修正审查:{feedback_text}\n上轮候选只是待核对内容，不能作为新证据。\n继续审查同一份原答案；引用仍须复制所给证据中的连续原文，不编造引用，也不重新回答原问题。"))
+        
+    messages = prompts.invoke(prompts_inputs)  # 得到已经包含四份材料的消息对象。
     responses = structured_llm.invoke(messages)  # 将消息交给模型，本函数只请求一次。
     
     raw_response = responses["raw"]

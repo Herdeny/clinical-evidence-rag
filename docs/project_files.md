@@ -2,9 +2,11 @@
 
 **当前阶段：choose_review_action已按用户本次明确委托实现，7项本地检查通过。** 位于原evidence_review.py，只返回done／retry／stop，默认最多总共两次；done表示审查输出可用，无候选错误或预算耗尽停止。已保存实际02状态及v2离线状态投影均核对，未发起任何重试；15个无效输入案例通过，原函数AST保持。下一步是核对LangGraph依赖并把审查节点／计数／条件边增量接入原流程，自动重试尚未实现，后续核心仍用户写，真实API由用户运行。报告results/review_retry_route_validation_01.json。
 
-**状态定义已验收，正在接入LangGraph：** 用户在原evidence_review.py已完成AnswerReviewState(TypedDict)八字段，模块可导入、类型正确、既有函数及schema AST保持；助手只删除一处重复attempts声明，没有模型／API。当前下一段是在原review_answer接收feedback=None，将上轮error和review_candidate作为修正材料追加到提示词；业务逻辑仍用户写，格式检查助手处理，不在单题函数内重试。随后由LangGraph节点和条件边直接复用该函数与choose_review_action。LangGraph尚未安装，固定组合未选定，调查版本不算环境验收结果。
+**状态定义已验收，正在接入LangGraph：** 用户在原evidence_review.py已完成AnswerReviewState(TypedDict)八字段，模块可导入、类型正确、既有函数及schema AST保持；助手只删除一处重复attempts声明，没有模型／API。状态及进度已提交1d3001a并推送main。当前下一段将上轮error和review_candidate作为修正材料接入review_answer提示词；助手已准备feedback=None参数及格式检查，提示词业务尚未实现、不在单题函数内重试，当前草稿未提交。随后由LangGraph节点和条件边直接复用该函数与choose_review_action。LangGraph尚未安装，固定组合未选定，调查版本不算环境验收结果。
 
 用户追问后已明确：TypedDict直接作为LangGraph的StateGraph状态定义，后续按完整可执行图组织任务，不把它当成临时框架或要求先写手工循环。安装／状态／节点／条件边／编译联调属同一接入单元，核心仍用户写。
+
+最新复查：反馈消息接线已完成，说明已包含上轮失败修正／非新证据／保留原答案及引用约束，七项离线消息流检查全部通过，原无反馈消息逐字保持、单次invoke、完整反馈及引用拒绝保持。见results/review_feedback_message_validation_02.json；01保留修订前状态。没有真实API或图执行。下一段是在原模块由用户写answer_review_node，助手处理状态格式检查及公共API错误结果，原批量入口暂不切换。
 
 PubMedQA开发池已由用户亲自准备并通过实际核查：固定原作者提交1cbae8e，1000专家题减官方500测试得到500开发，MIRAGE测试ID／全题库规范化题干／记录中参考PMID交集均0。读取shape=(500,4)，标签yes／no／maybe为276／169／55；已有数据加载器直接复用。真实日志／资源及数据指纹见results/pubmedqa_development_prepare_01_validation.json，没有模型成绩。原准备记录保留历史状态；PR #1已合并，一次性例外结束，本轮恢复main提交推送。
 
