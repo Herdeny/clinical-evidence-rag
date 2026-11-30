@@ -1,6 +1,6 @@
 # 现在应该看哪些文件
 
-**当前下一步（2026-11-30）：用户运行原入口的3题真实图联调，尚未执行。** iter_answer_reviews批量接图、save_answer_review_results逐轮成本及main_answer_review公开元数据已完成十项本地联调（results/review_graph_batch_validation_01.json），实际图与保存器均执行，仅服务端响应固定，真实API／tokens为0。每批一个图、每题独立状态、跳过0轮、最多总两次；外层result放最终结果，历史单项用用户的review_result。review按题，generation新增call_count并按所有轮累计已知用量，失败轮也计，跳过不算未知调用。原入口固定预算2并记录review_control；保持--config／--model-name和可选run_name，不新增脚本。具体任务与命令身份见PROJECT_CONTEXT.md第1节；三个真实公开题仅联调，核对后再由用户跑500题。独立review_evidence译文仍留工作区；QA评分和原答案不改。
+**当前下一步（2026-11-30）：由用户运行500道公开开发题的完整审查图，尚未执行。** 代码5760906已推送，三题真实联调pubmedqa_answer_review_graph_smoke_3_01已验收：3题均1轮、13处原文精确回查、39090 tokens，CLI15.77s／RSS308024KiB／退出0；原件、历史、最终result及逐轮用量一致。没有真实修正路径或3题医学准确率结论。新名称pubmedqa_answer_review_graph_dev_500_01沿用原RAG500份答案及证据、deepseek_flash和总预算2；不传limit，预期500输出／499审查／1原失败跳过。完整运行后按同轮首轮与最终轮比较挽回和成本，旧455/499／离线490/499不作为完全受控因果对照。命令与准备记录见results同名前缀；助手未代调用API或改核心。原result／历史review_result协议、题级与调用级统计保持，详见PROJECT_CONTEXT.md第1节。
 
 **下方为此前检查点，保留实现过程，以本节首段为当前状态。**
 

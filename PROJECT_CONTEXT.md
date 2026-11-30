@@ -6,13 +6,17 @@
 
 ## 1. 当前应从哪里继续
 
-**当前工作点（2026-11-30）：用户已将LangGraph审查图接入原iter_answer_reviews，助手已完成原保存器和入口公开元数据适配，十项本地联调通过。** results/review_graph_batch_validation_01.json实际执行了编译图、原批量迭代器、逐题保存器和main_answer_review；仅模型服务替换为本地固定响应，真实API／tokens为0，不是新的benchmark或模型效果。每批只编译一次，每题新八字段初态，原回答失败保留跳过，首轮可用即停止、候选校验失败可修正、无候选错误停止，总调用预算2。反馈完整、跨题不串历史、未知用量、解析错误、预算、防覆盖及编程异常传播均通过；此前LangGraph1.2.24等环境升级已完成，不再重做。
+**当前工作点（2026-11-30）：批量审查图5760906已推送，用户已完成原入口三题真实API联调并通过原件验收；下一步用户跑完整500题。** results/review_graph_batch_validation_01.json实际执行了编译图、原批量迭代器、逐题保存器和main_answer_review；仅模型服务替换为本地固定响应，真实API／tokens为0，不是新的benchmark或模型效果。每批只编译一次，每题新八字段初态，原回答失败保留跳过，首轮可用即停止、候选校验失败可修正、无候选错误停止，总调用预算2。反馈完整、跨题不串历史、未知用量、解析错误、预算、防覆盖及编程异常传播均通过；此前LangGraph1.2.24等环境升级已完成，不再重做。
 
 **当前输出和计数约定：** 外层保留原result字段存最终审查返回，并新增attempts／max_attempts／review_history。用户把历史单项结果命名为review_result，助手按该字段适配保存器，不为了检查脚本改回result；图状态也叫review_result。历史每项包含attempt、feedback、review_result、review_latency_ms；跳过题0轮／空历史／结果与耗时None。review按最终题结果计数；generation.query_count为实际审查题数，call_count及ok／error／已知／未知用量按全部轮次计，失败后成功时两轮成本都计入，跳过不算未知调用。例：三道原题中一题修正成功、一题原答案失败跳过、一题首轮成功，review=3输入／2审查／1跳过／2可用，generation=2题／3调用／2可用轮／1失败轮。外层耗时是整次graph.invoke，历史耗时是该轮单次审查。recursion_limit=预算+1仅为框架执行步数保护，实际模型调用预算仍由状态及条件路由控制。
 
 **助手本轮改动边界：** 保留用户编排主体；补max_attempts格式检查、恢复既有外层result、删除已由节点接管的重复API兜底和未使用的Cython自动导入。原save_answer_review_results检查历史次数／顺序／最终结果一致性，汇总所有轮次用量；原main_answer_review用同一局部max_attempts=2传给迭代器并记录review_control的框架／实际版本／预算。不增加入口脚本或CLI，保持--config／--model-name／可选run_name。QA评分、原答案和旧结果不改。review_evidence独立中文提示词修改和无关空白仍留用户工作区，不混入本次提交。
 
-**当前下一步由用户运行：** 原run_benchmark_eval.py读取results/pubmedqa_bm25_lucene_rag_dev_500_02_results.jsonl，以--answer-results／--task pubmedqa／--limit 3执行新图真实小批联调，模型仍deepseek_flash，固定名称pubmedqa_answer_review_graph_smoke_3_01。准备记录和准确终端命令置于同名前缀preparation及source_snapshot；用户运行前助手仅准备和验证，不代调用API。验收三条输出顺序、每题attempts<=2、历史长度一致、最终结果与末轮一致、逐轮用量及公开review_control；不要求每题都重试，也不从3题分析准确率。真实协议和保存核对后再由用户完整跑500道公开开发题；之后比较单轮／有限修正的可用率、引用错误、调用和成本，不改原QA标准分数，不提前宣称修正提高医学正确性。MIRAGE7663最终对标、检索补查、报告多模态、用药跨来源与服务化仍未完成。
+**三题真实验收：** pubmedqa_answer_review_graph_smoke_3_01保存3条／3审查／0跳过，各1轮，3次调用用量完整。13处引用全部精确回查原题证据字符范围，原query与answer未改，历史长度／末轮与最终result／源码及输出SHA／公开配置／预算全部一致。36881输入＋2209输出=39090 tokens；图总耗时均值4721.738910ms，中位数4558.661278ms，CLI15.77s／RSS308024KiB／退出0。supported与consistent各3是模型判断，非人工医学真值；真实修正／跳过／API错误路径这轮没有触发，相关程序行为仍以本地固定响应检查为证。实际验证见results/pubmedqa_answer_review_graph_smoke_3_01_validation.json，助手未新增API调用。
+
+**当前下一步由用户运行：** 使用同一原RAG结果及同deepseek_flash配置，原run_benchmark_eval.py --answer-results／--task pubmedqa执行全部500条，不传--limit，名称pubmedqa_answer_review_graph_dev_500_01。原文件499ok／1超时，预期500输出／499审查／1跳过，原失败ID为pubmedqa:25255719；每题总预算2，不对原失败题重新生成答案。完整运行尚未执行；准确命令、输入SHA及源码快照见同名前缀preparation.json和source_snapshot。仍由用户在可见终端运行，助手只准备／验收，CLI参数与核心代码均不改。
+
+**完整运行后的分析约定：** 重点按同一轮history首轮与最终轮配对，统计首次可用、修正题数、修正后挽回、预算耗尽和无候选停止；累计全部轮次调用／已知token／未知用量，比较修正带来的额外成本。保留原QA384/500和500条答案；不把partial或不自洽当作格式错误触发重试，不据此自动改答案。旧真实455/499和相同旧候选离线490/499仅作历史背景，不把新响应／新SDK／新规则的跨轮差异全部归因LangGraph修正。MIRAGE7663、检索补查、报告多模态、用药跨来源与服务化仍待完成。
 
 **以下为该单元此前检查点，保留历史，不是当前待办；当前状态以上方为准。**
 

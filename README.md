@@ -50,7 +50,7 @@
 | **可选查询改写** | LangChain＋DeepSeek 结构化输出；BM25、Dense、RRF 共用原问题／改写对照入口 | [改写核心](query_rewrite.py) · [统一评测入口](run_benchmark_eval.py) |
 | **单轮证据评估** | 结构化记录病例与证据缺口；18 项假响应检查及 3 题真实联调完成，语义错误继续保留与诊断 | [评估核心](evidence_review.py) · [联调记录](docs/medical_v3_bm25_baseline.md) |
 | **回答后证据审查** | 完整02轮455/499可用；同499份返回按可回映格式规则离线重校验490/499，9条仍拒绝；医学判断与修订收益待验证 | [审查核心](evidence_review.py) · [复盘记录](docs/benchmark_scope.md#pubmedqa-bm25-rag-dev) |
-| **受控审查图** | LangGraph条件路由、反馈修正与次数预算已实现；实际编译图、批量入口与逐轮成本通过本地固定响应联调，真实图修正效果待验证 | [图构建与节点](evidence_review.py) |
+| **受控审查图** | LangGraph条件路由、反馈修正与次数预算已实现；实际编译图、批量入口与逐轮成本通过本地联调；3题真实首轮通过，500题真实修正效果待验证 | [图构建与节点](evidence_review.py) |
 | **向量缓存与恢复** | 按数据及模型配置识别缓存，分批提交，支持中断后继续编码 | [编码编排](embedding_index.py) · [缓存 I/O](embedding_cache_io.py) |
 | **可回查的离线实验** | 保存逐题排名、原始问题、配置、指标、用量及运行记录，分别分析漏检与排序变化 | [评测核心](benchmark_eval.py) · [实测报告](docs/nfcorpus_retrieval_baselines.md) |
 
