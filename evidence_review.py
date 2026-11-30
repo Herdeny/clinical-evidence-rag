@@ -191,6 +191,28 @@ def review_answer(query, options, answer, hits, *, llm):
     results["quote_matches"] = quote_matches  # 所有引用通过后一次性保存原句及位置。
     return results  # 返回完整结果，避免函数隐式返回None。
     
+def choose_review_action(review_result, *, attempts, max_attempts=2):  # 决定审查完成、允许再试或停止，本函数不执行任何模型调用。
+    if type(review_result) is not dict:  # 输入必须是单题审查返回的完整字典。
+        raise TypeError("review_result must be a dictionary")  # 不把原失败题的None当作已执行的审查。
+    status = review_result["status"]  # 缺少必需字段时保留原生KeyError。
+    if type(status) is not str:  # 状态应是明确的字符串。
+        raise TypeError("review status must be a string")  # 区分类型错误与未知状态值。
+    if status not in ("ok", "error"):  # 只处理已经完成单题调用的成功或失败状态。
+        raise ValueError("invalid review status")  # 不把未知状态默认为停止或成功。
+    if type(attempts) is not int or type(max_attempts) is not int:  # 次数必须是整数，布尔值也不作为次数。
+        raise TypeError("attempts and max_attempts must be integers")  # 沿用项目现有计数类型语义。
+    if attempts < 1 or max_attempts < 1:  # 第一次审查已经完成，因此已用次数和总上限均为正数。
+        raise ValueError("attempts and max_attempts must be positive")  # 总上限2表示最多共两次调用。
+    candidate = review_result["review_candidate"]  # 失败候选只用于判断是否具备定向修正材料。
+    if candidate is not None and type(candidate) is not dict:  # 候选应是已解析结构化字典或None。
+        raise TypeError("review_candidate must be a dictionary or None")  # 不接受字符串等未解析内容冒充候选。
+    if status == "ok":  # 格式与引用校验已经通过，审查过程完成。
+        return "done"  # partial或不自洽仍是有效判断，原答案是否修订由后续策略决定。
+    if candidate is not None and attempts < max_attempts:  # 仅有结构化候选且仍有总次数预算时允许再试。
+        return "retry"  # 只返回动作，调用方下一步才决定是否真正发起重试。
+    return "stop"  # 预算耗尽或没有候选的API／解析失败均停止本次审查流程。
+
+
 def iter_answer_reviews(answer_records, *, llm):  # 接收原回答记录，逐题产出审查记录。
     for record in tqdm(answer_records, desc="审查回答"):
         original_result = record["result"]

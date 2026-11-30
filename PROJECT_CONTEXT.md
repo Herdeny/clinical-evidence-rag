@@ -67,7 +67,11 @@
 
 **同一499返回的完整离线重校验。** 使用第二轮保存的review或review_candidate，逐条回放真实review_answer校验流程，仅替换客户端为保存候选、不生成新回复、不复制API用量。空间分隔符v2为490可用／9错误／1原失败跳过，2190处引用全部回映原始正文（2078exact／112format_normalized）；相比v1的同候选455增加35条。17种Zs字符正例、21个拒绝内容变化／空白合并／跨行／零宽等负例通过，多字符实体完整边界保持。原02真实455/499不回写，不伪造新run或新成本，新增API调用及tokens均0。报告results/pubmedqa_answer_review_dev_500_02_validation.json含实际原件SHA、两轮状态转移、三规则同候选对照、全部字符范围、剩余9题及5个作者原件回查；failure_analysis.json的近似窗口只用于诊断，不用于放行。离线490条的原模型判断475自洽／15不自洽、265supported／225partial；15不自洽中原标签未匹配7／匹配8，不能当原答案对错判断或直接改选项。不需要再跑完整500轮来验证这项确定性格式规则。
 
-**当前下一用户核心任务：受控审查重试的纯路由函数。** 在原evidence_review.py新增choose_review_action(review_result, *, attempts, max_attempts=2)，只返回done／retry／stop，不调用模型或检索，后续直接作为LangGraph条件边的业务逻辑。review_result是review_answer返回的整字典，不是内层review；attempts是已完成的审查次数，第一次调用之后为1，max_attempts=2表示最多共两次而非再重试两次。格式／类型／状态／计数检查按长期授权由助手补，不让用户写这些样板。用户只写决策：status=ok→done（只是审查执行可用，原答案可能仍partial或不自洽）；status=error且review_candidate非None且attempts<max_attempts→retry；其余error→stop（包括预算耗尽或API／解析没有结构化候选）。这里仅处理有候选的输出校验失败，未知状态应在格式检查阶段拒绝；不根据supported／partial改选项，不把输出错误当证据缺失。示例ok+partial仍done；error+候选+1/2→retry；error+候选+2/2→stop；error+无候选+1/2→stop。写好先用本地记录验证再接现有流程／LangGraph，不新增根目录脚本、不代跑API；真正的答案修订／定向检索策略后续分开实现。
+**2026-11-30受控审查纯路由已完成：** 用户明确要求“你来写”，助手已在原evidence_review.py增加choose_review_action(review_result, *, attempts, max_attempts=2)，源码SHA=a45f2775dccd99b92af4125eb7eb9394b9fc63b1b11752e9fa5f1c25a8c52658。仅返回done／retry／stop：status=ok即done，不读取supported／partial或自洽判断来决定原答案对错；error且review_candidate非None且attempts<max_attempts才retry；其余error停止。attempts是已经完成的次数（首轮后1），max_attempts=2表示最多总共两次；自定义正整数预算有效，无候选的API／解析错误停止，不靠错误文本猜原因。新增类型／合法状态／正整数／候选字典检查，缺字段保留原生KeyError，类型不符TypeError，值非法ValueError；函数不修改输入、计数或调用任何模型／检索。
+
+**本地验收及分工边界。** 7项本地检查通过、含15个无效输入案例，报告results/review_retry_route_validation_01.json。所有有效审查判断组合（含partial、不自洽、uncertain）仍done；预算1／2／3、无候选停止、最多追加一次的本地动作序列、原输入不变均通过。对原02实际保存状态，attempts=1为455done／44retry，attempts=2为455done／44stop；对已保存v2离线状态字段投影为490done／9retry，1原失败跳过不进入函数，均未实际执行动作。原函数和schema AST全部保持。该函数属于本次明确委托，不将后续检索、生成、评测或Agent核心一并视为助手代写授权。
+
+**当前下一步：连接状态流，尚未实现。** 计划让LangGraph条件边调用该纯路由，节点负责审查、计数和将已保存错误反馈给下一次审查；不能把本轮函数完成说成自动重试已经接通。设计前先核对本机LangGraph依赖与既有入口，按已确定栈增量接入，不另造运行脚本或先写一套随后替换的手工循环。原审查／来源／匹配策略不改，原500条数据及官方标签不变，后续核心仍由用户写，真实API由用户运行；本轮没有新增模型／API／GPU／排名检索，也不重跑500题。
 
 Qdrant仍为Dense检索的计划后端；Lucene当前作为公开BM25参照路线。Qdrant本身也支持BM25／稀疏／混合检索，不声称其只能做Dense，也不因已装Pyserini就认定长期双后端必须保留；实际Qdrant尚未安装／实测。
 

@@ -1,6 +1,6 @@
 # 现在应该看哪些文件
 
-**当前用户任务：在原evidence_review.py写choose_review_action(review_result, *, attempts, max_attempts=2)。** 完整审查02实际455/499可用、44原句失败；受托格式辅助已统一Unicode Zs并保留原始坐标，同一499份保存返回完整离线重校验490可用／9错误，新增API0，17正例／21负例通过。原运行不改写，9条仍保留拒绝；报告results/pubmedqa_answer_review_dev_500_02_validation.json。用户现在只写done／retry／stop决策，格式检查由助手补；done只是审查成功，不代表原答案被证明正确。该纯函数后续用于LangGraph条件边，不新建脚本或重新跑500条模型。
+**当前阶段：choose_review_action已按用户本次明确委托实现，7项本地检查通过。** 位于原evidence_review.py，只返回done／retry／stop，默认最多总共两次；done表示审查输出可用，无候选错误或预算耗尽停止。已保存实际02状态及v2离线状态投影均核对，未发起任何重试；15个无效输入案例通过，原函数AST保持。下一步是核对LangGraph依赖并把审查节点／计数／条件边增量接入原流程，自动重试尚未实现，后续核心仍用户写，真实API由用户运行。报告results/review_retry_route_validation_01.json。
 
 PubMedQA开发池已由用户亲自准备并通过实际核查：固定原作者提交1cbae8e，1000专家题减官方500测试得到500开发，MIRAGE测试ID／全题库规范化题干／记录中参考PMID交集均0。读取shape=(500,4)，标签yes／no／maybe为276／169／55；已有数据加载器直接复用。真实日志／资源及数据指纹见results/pubmedqa_development_prepare_01_validation.json，没有模型成绩。原准备记录保留历史状态；PR #1已合并，一次性例外结束，本轮恢复main提交推送。
 
@@ -28,7 +28,7 @@ PubMedQA开发池已由用户亲自准备并通过实际核查：固定原作者
 | rerank_core.py | 纯函数12项无权重验收通过，保留原生转换异常；Qwen4B／8B及BGE真实完整运行已共用 | 用户；助手仅整理异常提示及无用导入／空白 |
 | query_rewrite.py | 单题真实CT通过；批量rewrite_queries已通过4题混合假响应及编程异常传播检查，失败记录／用量保留；无批量API或改写检索收益 | 用户；助手未修改核心 |
 | qa_core.py | 单题真实联调通过；iter_question_answers通过19项本地检查，支持惰性逐题产出、统一检索与API失败继续，无真实批量成绩 | 用户；助手只读检查，未修改核心 |
-| evidence_review.py | 保留原充分性判断；回答后review_answer通过33项本地检查及一次真实引用回查，iter_answer_reviews通过9项本地检查，真实批量尚未运行 | 用户；助手受托补引用校验，批量核心由用户写 |
+| evidence_review.py | 保留原充分性判断；两轮批量审查及原文映射已验证，纯重试路由通过7项本地检查，自动执行待接入 | 用户；助手受托补格式校验、原文映射和本次纯路由 |
 | run_query_rewrite.py | 独立读取LLM配置、加载项目环境并单次调用核心；用户真实CT单题通过，422／96／518 tokens，CLI已统一--config | 用户；助手只纠正CLI参数，业务函数未改 |
 | run_query_rewrite_batch.py | 指定划分／limit、共享客户端、保存结果；用户真实8题已核验，1变化有语义观察，尚无检索收益 | 用户；助手未修改实现 |
 | query_rewrite_io.py | save_rewrite_results保存逐题JSONL、状态／已知token摘要及公开运行配置，防覆盖；实际单题已无损归档 | 助手辅助，每行中文注释；不调用模型或读取环境 |
