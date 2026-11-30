@@ -1,6 +1,6 @@
 # 现在应该看哪些文件
 
-**当前唯一待办（2026-11-30）：用户执行16个固定轮包的正式升级安装。** 节点e62b24a已验收推送；用户实际清理授权26项后剩余320包版本未变、pip check健康。dry-run02已成功，9升级／7新增的预计327包声明依赖冲突0，见results/langgraph_upgrade_resolve_02_validation.json。正式输入results/langgraph_upgrade_install_01_requirements.txt从实际报告锁定16个wheel的URL／版本／SHA256，仍用02_constraints.txt保护311包。install_01_preparation.json保存准确终端命令、输入SHA、320包前快照和期望变化；当前prepared_not_executed，无实际安装、图或新模型调用。用户下一步真实pip install后pip check及接口／审查模块导入，资源仅计安装；不重新卸载Llama，不重跑02解析，不提前代写图。其余下方当前状态均为历史检查点。
+**当前唯一待办（2026-11-30）：用户在原evidence_review.py写build_answer_review_graph(*, llm)。** LangGraph1.2.24及相关16包已由用户安装，实际327包与9升级／7新增目标完全一致，311包原版保持，16个轮包身份匹配，pip check／接口导入及新环境7项消息＋9项节点检查通过；报告results/langgraph_upgrade_install_01_validation.json。安装9.66秒／退出0，真实模型与API为0。当前用StateGraph(AnswerReviewState)，partial绑定llm并注册review节点；START→review，嵌套route_review适配既有choose_review_action，条件retry回review、done／stop到END，返回compile结果。详细字段和验收见PROJECT_CONTEXT.md第1节；图尚未实现，核心由用户写，不改批量入口或保存器，不再安装／解析依赖。其余下方当前状态均为历史检查点。
 
 **当前阶段：choose_review_action已按用户本次明确委托实现，7项本地检查通过。** 位于原evidence_review.py，只返回done／retry／stop，默认最多总共两次；done表示审查输出可用，无候选错误或预算耗尽停止。已保存实际02状态及v2离线状态投影均核对，未发起任何重试；15个无效输入案例通过，原函数AST保持。下一步是核对LangGraph依赖并把审查节点／计数／条件边增量接入原流程，自动重试尚未实现，后续核心仍用户写，真实API由用户运行。报告results/review_retry_route_validation_01.json。
 
