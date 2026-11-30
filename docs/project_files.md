@@ -1,6 +1,8 @@
 # 现在应该看哪些文件
 
-**当前唯一待办（2026-11-30）：用户增量修改原iter_answer_reviews以批量调用已验收图，助手随后适配保存与成本汇总。** 图构建函数已正确返回CompiledStateGraph，真实编译图4条固定响应路径通过，跨题复用／预算1及运行步数预算1、2、3通过，报告results/review_graph_validation_01.json；真实API／tokens为0。只提交图导入与图构建函数，用户独立review_evidence中文翻译和无关空白保留未暂存。下一段每批只构建一次图，每题新八字段初态；外层保留原6字段并增加attempts／max_attempts／review_history，result仍为最终审查返回，跳过0轮。保存器当前只统计最后result，助手将改为累计完整历史并区分题数与调用数；两部分验收前不运行真实批量。具体字段、计时和成本口径见PROJECT_CONTEXT.md第1节，不新增入口或CLI，不重做依赖安装。
+**当前下一步（2026-11-30）：用户运行原入口的3题真实图联调，尚未执行。** iter_answer_reviews批量接图、save_answer_review_results逐轮成本及main_answer_review公开元数据已完成十项本地联调（results/review_graph_batch_validation_01.json），实际图与保存器均执行，仅服务端响应固定，真实API／tokens为0。每批一个图、每题独立状态、跳过0轮、最多总两次；外层result放最终结果，历史单项用用户的review_result。review按题，generation新增call_count并按所有轮累计已知用量，失败轮也计，跳过不算未知调用。原入口固定预算2并记录review_control；保持--config／--model-name和可选run_name，不新增脚本。具体任务与命令身份见PROJECT_CONTEXT.md第1节；三个真实公开题仅联调，核对后再由用户跑500题。独立review_evidence译文仍留工作区；QA评分和原答案不改。
+
+**下方为此前检查点，保留实现过程，以本节首段为当前状态。**
 
 最新图草稿已写出、连线与compile成功，当前返回builder而非compile结果，导致实际StateGraph对象无invoke。只待用户修正函数末尾返回值，四条执行路径尚未验证，报告results/review_graph_review_01.json；改错阶段未提交。助手已去掉无关import build。用户同时翻译review_evidence提示词，已保留，属于图任务之外的未运行修改，后续提交须分清范围。
 
@@ -44,7 +46,7 @@ PubMedQA开发池已由用户亲自准备并通过实际核查：固定原作者
 | rerank_core.py | 纯函数12项无权重验收通过，保留原生转换异常；Qwen4B／8B及BGE真实完整运行已共用 | 用户；助手仅整理异常提示及无用导入／空白 |
 | query_rewrite.py | 单题真实CT通过；批量rewrite_queries已通过4题混合假响应及编程异常传播检查，失败记录／用量保留；无批量API或改写检索收益 | 用户；助手未修改核心 |
 | qa_core.py | 单题真实联调通过；iter_question_answers通过19项本地检查，支持惰性逐题产出、统一检索与API失败继续，无真实批量成绩 | 用户；助手只读检查，未修改核心 |
-| evidence_review.py | 保留原充分性判断；两轮批量审查及原文映射已验证，纯重试路由通过7项本地检查，自动执行待接入 | 用户；助手受托补格式校验、原文映射和本次纯路由 |
+| evidence_review.py | 用户实现状态、单轮节点、条件图和批量接入；实际图及批量联调通过，真实图修正效果待验证 | 用户核心；助手受托补格式检查、原文映射与纯路由 |
 | run_query_rewrite.py | 独立读取LLM配置、加载项目环境并单次调用核心；用户真实CT单题通过，422／96／518 tokens，CLI已统一--config | 用户；助手只纠正CLI参数，业务函数未改 |
 | run_query_rewrite_batch.py | 指定划分／limit、共享客户端、保存结果；用户真实8题已核验，1变化有语义观察，尚无检索收益 | 用户；助手未修改实现 |
 | query_rewrite_io.py | save_rewrite_results保存逐题JSONL、状态／已知token摘要及公开运行配置，防覆盖；实际单题已无损归档 | 助手辅助，每行中文注释；不调用模型或读取环境 |
@@ -55,7 +57,7 @@ PubMedQA开发池已由用户亲自准备并通过实际核查：固定原作者
 | embedding_adapter.py | 共享模型构造与显式FP32输出归一化；6项无权重验证通过，预检和正式入口已共用，真实GPU预检03通过 | 助手辅助，逐行中文注释 |
 | reranker_adapter.py | build_reranker加载固定CrossEncoder；describe_reranker记录实际设备／精度／长度／指令等；Qwen4B／8B及BGE真实完整运行均已核对 | 助手辅助，逐行中文注释 |
 | embedding_cache_io.py | 向量缓存文件、身份、断点、发布与校验；实际输出策略进入身份，BGE旧指纹保留 | 助手辅助，逐行中文注释 |
-| retrieval_results_io.py | QA与回答审查共用流式文件流程；save_answer_review_results已通过10项本地检查，跳过不算未知调用，原QA闭卷／RAG输出对照一致 | 助手辅助，逐行中文注释，旧四函数AST未改 |
+| retrieval_results_io.py | QA与审查共用流式保存；审查区分题数和调用数，逐轮累计失败及成功成本，检查完整轨迹 | 助手辅助，逐行中文注释，QA保存和评分不改 |
 | benchmark_data.py | BEIR读取与apply_query_rewrites已完成；MIRAGE全量／五单任务读取、四列问题表与独立gold字典已验收，旧函数不变 | 用户；助手未改核心 |
 | benchmark_eval.py | 原检索评测保留；evaluate_multiple_choice支持任务宏平均及PubMedQA F1，已用于500题真实无检索开发基线 | 用户；助手未改核心 |
 | run_benchmark_eval.py | 三方法检索／QA共用构造；公共步骤7项、回答审查入口9项、CLI7项本地检查通过，真实全量审查待用户运行 | 用户；助手受托提取公共步骤及补常规格式检查 |

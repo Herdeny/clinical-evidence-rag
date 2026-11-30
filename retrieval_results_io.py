@@ -114,16 +114,41 @@ def save_qa_results(records, *, score_fn, config, run_name, result_dir):  # 保�
 
 
 def save_answer_review_results(records, *, config, run_name, result_dir):  # 保存批量回答审查，不对原答案重新评分。
+    from math import isfinite  # 拒绝无法解释的耗时数值。
+    from numbers import Real  # 接受实数耗时，不把布尔值当时间。
     from statistics import mean, median  # 汇总实际执行的审查耗时。
     def summarize(saved):  # 只统计已经保存的逐题审查记录。
-        skipped = [record for record in saved if record["skip_reason"] is not None]  # 原回答失败的题没有执行审查。
-        attempted = [record for record in saved if record["skip_reason"] is None]  # 只将执行过审查的题纳入调用统计。
-        for record in skipped:  # 核对跳过记录与未执行语义一致。
-            if record["result"] is not None or record["review_latency_ms"] is not None:  # 跳过题不能带有审查结果或调用耗时。
-                raise ValueError("skipped review must have no result or latency")  # 不将矛盾记录统计成成功。
-        for record in attempted:  # 已执行题必须有单题审查状态。
-            if record["result"]["status"] not in ("ok", "error"):  # 不默默忽略无法解释的状态。
-                raise ValueError("invalid answer review status")  # 保留已有状态取值约定。
+        skipped, attempted, call_results, measured_latencies = [], [], [], []  # 分开题目、真实审查轮次与计时。
+        for record in saved:  # 检查已经写入的完整轨迹，不删失败题或失败轮。
+            if type(record) is not dict: raise TypeError("review record must be a dictionary")  # 每题输出采用字典。
+            count, budget, history = record["attempts"], record["max_attempts"], record["review_history"]  # 缺少字段保留原生KeyError。
+            if type(count) is not int or type(budget) is not int: raise TypeError("review attempt counts must be integers")  # 计数不接受布尔值。
+            if count < 0 or budget < 1 or count > budget: raise ValueError("invalid review attempt counts")  # 区分合法类型与非法预算值。
+            if type(history) is not list: raise TypeError("review_history must be a list")  # 历史必须保留为列表。
+            if len(history) != count: raise ValueError("review history length differs from attempts")  # 不允许次数与已保存调用脱节。
+            if record["skip_reason"] is not None:  # 原回答失败的题没有执行图。
+                if count != 0 or record["result"] is not None or record["review_latency_ms"] is not None: raise ValueError("skipped review must have no attempts, result or latency")  # 跳过不伪造调用或成本。
+                skipped.append(record)  # 仍保留在输入题数中。
+                continue  # 跳过题不纳入用量未知的分母。
+            if count == 0: raise ValueError("reviewed record must contain an attempt")  # 已审查题至少有一轮真实调用。
+            if type(record["result"]) is not dict: raise TypeError("final review result must be a dictionary")  # 最终结果沿用外层result协议。
+            measured_latencies.append(record["review_latency_ms"])  # 记录整次图执行耗时，随后统一检查。
+            for index, item in enumerate(history, start=1):  # 逐轮核对轨迹，不只查看最后一轮。
+                if type(item) is not dict: raise TypeError("review history item must be a dictionary")  # 每轮保存独立字典。
+                if type(item["attempt"]) is not int: raise TypeError("review attempt index must be an integer")  # 轮次序号使用整数。
+                if item["attempt"] != index: raise ValueError("review history attempt sequence is invalid")  # 保留从一开始的完整顺序。
+                feedback = item["feedback"]  # 反馈字段属于可回查轨迹，即使首轮为None也应保留。
+                if feedback is not None and type(feedback) is not dict: raise TypeError("review feedback must be a dictionary or None")  # 不在保存层重新解释反馈内容。
+                result = item["review_result"]  # 按节点历史中的字段获取这一轮完整返回。
+                if type(result) is not dict: raise TypeError("attempt result must be a dictionary")  # 接口失败也应有结构化错误记录。
+                if result["status"] not in ("ok", "error"): raise ValueError("invalid answer review status")  # 不默默丢弃无法解释的调用状态。
+                measured_latencies.append(item["review_latency_ms"])  # 逐轮计时与外层总计时各自保留。
+                call_results.append(result)  # 失败轮也参加真实调用数及已知用量求和。
+            if history[-1]["review_result"] != record["result"]: raise ValueError("final review result differs from last attempt")  # 不将汇总用量冒充最后一次原响应。
+            attempted.append(record)  # 最终题级统计仍只计算该题一次。
+        for elapsed in measured_latencies:  # 仅验证测量格式，不重算或覆盖原值。
+            if isinstance(elapsed, bool) or not isinstance(elapsed, Real): raise TypeError("review latency must be a real number")  # 未执行的跳过题已在前面排除。
+            if not isfinite(elapsed) or elapsed < 0: raise ValueError("review latency must be finite and nonnegative")  # 非法测量不能进入均值。
         usable = [record["result"]["review"] for record in attempted if record["result"]["status"] == "ok"]  # 只有校验通过的审查参与诊断分布统计。
         ok_count = len(usable)  # 表示审查输出可用，不表示医学判断正确。
         error_count = len(attempted) - ok_count  # 接口、解析和引用错误均保留。
@@ -139,21 +164,23 @@ def save_answer_review_results(records, *, config, run_name, result_dir):  # 保
         }  # 不输出准确率或修改原基线分数。
         token_fields = ("input_tokens", "output_tokens", "total_tokens")  # 沿用项目已有用量字段。
         known_usage = []  # 仅完整已知的实际调用用量参加求和。
-        for record in attempted:  # 原失败跳过题不计作未知用量调用。
-            usage = record["result"].get("usage_metadata")  # 失败审查也可能有真实已知用量。
+        for result in call_results:  # 遍历所有实际审查轮次，跳过题不在这里。
+            usage = result.get("usage_metadata")  # 包括校验失败但已返回完整用量的轮次。
             if isinstance(usage, dict) and all(type(usage.get(key)) is int and usage[key] >= 0 for key in token_fields):  # 口径与原QA一致。
                 known_usage.append(usage)  # 保留解析失败但已知的成本。
         generation = {  # 单独记录真正执行过的审查调用。
-            "query_count": len(attempted),  # 此处统计调用题数，与review中的全部输入数区分。
-            "ok_count": ok_count,  # 调用和输出校验成功数。
-            "error_count": error_count,  # 调用或输出校验失败数。
+            "query_count": len(attempted),  # 实际进入审查图的题数。
+            "call_count": len(call_results),  # 一题发生修正时会贡献多次调用。
+            "ok_count": sum(result["status"] == "ok" for result in call_results),  # 按每轮输出可用状态计数。
+            "error_count": sum(result["status"] == "error" for result in call_results),  # 包括后来修正成功题中的失败轮。
             "usage_known_count": len(known_usage),  # 完整已知用量的调用数。
-            "usage_unknown_count": len(attempted) - len(known_usage),  # 跳过题不在分母中。
+            "usage_unknown_count": len(call_results) - len(known_usage),  # 未知用量按调用计，跳过题不在分母中。
             "known_token_totals": {key: sum(usage[key] for usage in known_usage) if known_usage else None for key in token_fields},  # 全未知或未调用时保持None。
-            "usage_scope": "Complete usage records only; includes errors with known usage; excludes unknown or partial usage and skipped reviews.",  # 明确统计范围。
+            "count_scope": "query_count counts reviewed questions; call_count, ok_count and error_count count all review attempts.",  # 明确题级与调用级计数区别。
+            "usage_scope": "Complete usage records across all review attempts, including failed attempts; excludes unknown or partial usage and skipped reviews.",  # 不漏掉第一轮失败成本。
         }  # 不推算接口未返回的token或费用。
         values = [float(record["review_latency_ms"]) for record in attempted if record["review_latency_ms"] is not None]  # 只汇总执行过的审查耗时。
-        latency = {"review_latency_ms": {"count": len(values), "mean": mean(values) if values else None, "median": median(values) if values else None}}  # 未执行审查时保持空统计。
+        latency = {"review_latency_ms": {"count": len(values), "mean": mean(values) if values else None, "median": median(values) if values else None, "scope": "graph.invoke wall time per reviewed question, including all attempts and graph overhead; excludes graph construction and saving"}}  # 外层是题级总耗时，逐轮耗时留在history。
         return {"review": review, "generation": generation, "latency": latency}  # 不调用答案评分或读取gold。
     return _save_streamed_results(records, summarize_fn=summarize, config=config, run_name=run_name, result_dir=result_dir)  # 共用逐题写入、防覆盖及中断保存。
 

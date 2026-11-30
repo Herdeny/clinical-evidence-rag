@@ -345,7 +345,9 @@ def main_qa(config_dir, benchmark_path,
             searcher.close()
 
 def main_answer_review(config_dir, answers_path, *, model_name, task=None, limit=None, run_name=None):
+    from importlib.metadata import version  # 记录实际图框架版本，不读取密钥或环境变量。
     root = Path(__file__).resolve().parent
+    max_attempts = 2  # 本轮固定总调用预算，同一个值用于编排和公开元数据。
     run_name = run_name if run_name else f"answer_review_{task or 'all'}_{model_name}"  # 显式名称优先，沿用约定的默认名称。
     check_output_paths(root / "results", (run_name,))  # 提前检查本轮三份输出，单元素元组需要逗号。
     answer_records = []  # 收集原回答记录。
@@ -408,13 +410,19 @@ def main_answer_review(config_dir, answers_path, *, model_name, task=None, limit
         "available_count": available_count,  # 截取前可用题数。
         "selected_count": len(answer_records),  # 实际选中题数。
         "query_subset_ids": query_subset_ids,  # 实际选中的题号及顺序。
+        "review_control": {  # 记录实际启用的图及预算，区别于历史单轮审查。
+            "framework": "langgraph",  # 此分支复用已经验收的审查图。
+            "framework_version": version("langgraph"),  # 绑定本轮实际安装版本。
+            "max_attempts": max_attempts,  # 与传给迭代器的预算完全一致。
+            "latency_scope": "graph.invoke wall time per reviewed question",  # 总耗时包括该题所有审查轮次。
+        },  # 不改变模型配置键、CLI参数或默认运行名称。
         "source_sha256": {  # 按文件名记录源码指纹。
             filename: hashlib.sha256((root / filename).read_bytes()).hexdigest()  # 计算当前源码内容的SHA-256。
             for filename in source_files  # 遍历本轮使用的三个模块。
         },  # 不放入客户端实例或密钥。
     }  # 随后交给保存函数。
     
-    records = iter_answer_reviews(answer_records, llm=llm)  # 创建生成器，暂时不会请求模型。
+    records = iter_answer_reviews(answer_records, llm=llm, max_attempts=max_attempts)  # 创建图批量生成器，调用预算与记录一致。
     return save_answer_review_results(  # 保存函数逐题消费生成器时，才执行审查。
         records,  # 直接传生成器。
         config=config,  # 保存本轮公开配置。

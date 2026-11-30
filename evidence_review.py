@@ -289,7 +289,7 @@ def answer_review_node(state: AnswerReviewState, *, llm):  # LangGraph审查节�
     review_history = {
         "attempt": attempts + 1,  # 单条历史记录使用本轮序号，区别于状态中的总次数attempts。
         "feedback": feedback,
-        "result": review_result,
+        "review_result": review_result,
         "review_latency_ms": review_latency_ms
     }
     
@@ -321,22 +321,41 @@ def build_answer_review_graph(*, llm):
     return builder.compile()
     
 
-def iter_answer_reviews(answer_records, *, llm):  # 接收原回答记录，逐题产出审查记录。
+def iter_answer_reviews(answer_records, *, llm, max_attempts=2):  # 逐题执行共用审查图，保留各轮结果和整次图执行耗时。
+    if type(max_attempts) is not int: raise TypeError("max_attempts must be an integer")  # 预算必须是整数，不接受布尔值。
+    if max_attempts < 1: raise ValueError("max_attempts must be positive")  # 总调用上限至少为一次。
+
+    graph = build_answer_review_graph(llm=llm)
+
+    # 共用同一个编译图，各题状态在循环内独立初始化。
     for record in tqdm(answer_records, desc="审查回答"):
         original_result = record["result"]
         review_result = None
-        skip_reason=None
-        review_latency_ms=None
+        skip_reason = None
+        review_latency_ms = None
+        attempts = 0
+        history = []
         
         if original_result["status"] == "error":
             skip_reason="original_answer_error"
         
         elif original_result["status"] == "ok":
+            state = {
+                "query": original_result["original_query"],
+                "options": record["options"],
+                "answer": original_result["answer"],
+                "hits": record["hits"],
+                "attempts": attempts,
+                "max_attempts": max_attempts,
+                "review_result": None,
+                "review_history": history
+            }
             review_start = perf_counter()
             try:
-                review_result = review_answer(original_result["original_query"], record["options"], original_result["answer"], record["hits"], llm=llm)
-            except APIError as exc:
-                review_result = _review_api_error_result(original_result["original_query"], original_result["answer"], exc)  # 共用原接口错误字段，原批量流程仍只调用一次。
+                final_state = graph.invoke(state, config={"recursion_limit": max_attempts + 1})  # 限制图的执行步数，实际审查次数仍由业务预算控制。
+                review_result = final_state["review_result"]
+                attempts = final_state["attempts"]
+                history = final_state["review_history"]
             finally:
                 review_latency_ms = (perf_counter() - review_start) * 1000 
         
@@ -348,7 +367,10 @@ def iter_answer_reviews(answer_records, *, llm):  # 接收原回答记录，逐�
                 "original_answer_status": original_result["status"],  # 记录原回答是否成功。
                 "skip_reason": skip_reason,  # 正常执行时为None，跳过时记录原因。
                 "review_latency_ms": review_latency_ms,  # 未执行审查时为None。
-                "result": review_result,  # 完整审查结果；跳过时为None。
+                "result": review_result,  # 沿用原外层result字段，保存最终审查返回；跳过时为None。
+                "attempts": attempts,
+                "max_attempts": max_attempts,
+                "review_history": history
             }  # 下一轮继续处理下一条原回答。
         
     
