@@ -437,6 +437,7 @@ if __name__ == "__main__":
     parser.add_argument("--run-name") # 指定本次结果名称
     
     parser.add_argument("--benchmark", type=Path, default=None) # QA 题库路径，同时决定是否进入 QA 分支
+    parser.add_argument("--answer-results", type=Path, default=None, help="审查已保存的回答JSONL")  # 指定原回答记录文件，供审查分支使用。
     parser.add_argument("--model-name", default="deepseek_flash") # 选择已有 LLM 配置
     parser.add_argument("--task", default=None) # 选择子任务，例如 pubmedqa, 默认读取全部任务
     parser.add_argument("--limit", type=int, default=None) # 可选题数上限，默认处理全部选中题目
@@ -448,6 +449,8 @@ if __name__ == "__main__":
     
                             
     args = parser.parse_args()
+    if args.answer_results is not None and args.benchmark is not None:  # 原回答审查与读取题库生成答案是两个不同任务。
+        parser.error("--answer-results and --benchmark cannot be used together")  # 显示参数用法并以标准命令行错误退出。
 
     method = args.method
     cache_dir = args.cache
@@ -460,13 +463,16 @@ if __name__ == "__main__":
     index_path = args.index
     
     benchmark = args.benchmark
+    answer_results_path = args.answer_results  # 保留Path或None，后续据此选择审查分支。
     model_name = args.model_name
     task = args.task
     limit = args.limit
     mode = args.mode
     
-
-    if benchmark:
+    if answer_results_path is not None:
+        summary = main_answer_review(config_dir, answer_results_path, model_name=model_name, task=task, limit=limit, run_name=run_name)
+        print(json.dumps({key: summary[key] for key in ("review", "generation", "latency")}, ensure_ascii=False, indent=2))  # 只显示审查统计、用量和耗时，逐题内容保存在文件中。
+    elif benchmark:
         summary = main_qa(  # 调用已经完成的QA入口。
                     config_dir,  # 公开配置目录，已经由argparse转换为Path。
                     benchmark,  # 实际选择的QA题库路径。

@@ -1,6 +1,6 @@
 # 现在应该看哪些文件
 
-**当前阶段：main_answer_review已接通，下一项是原CLI的审查分支。** 用户完成业务接线，助手按2026-11-30新授权补齐常规格式检查与相连的task／limit准备；9项本地接线检查通过，含13个无效输入案例，报告results/answer_review_entry_validation_01.json。真实读取、审查引用校验和保存均执行，仅客户端／dotenv为假边界；无真实API或医学成绩。今后类型／非空／字段／重复／合法取值／参数冲突等格式检查由助手直接写，核心业务仍用户写。CLI尚未接入，不新增运行脚本。
+**当前用户任务：亲自运行pubmedqa_answer_review_dev_500_01。** 原CLI三路接线已完成，7项本地检查通过；入口9项／批量9项／保存10项结论保留。原500条RAG回答指纹一致，499ok／1原失败，计划审查499并保留1条跳过；五件输出未存在，preparation仅prepared_not_executed且命令bash -n通过。实际模型/API由用户执行，助手尚未运行；本轮记录审查判断和原句校验，不生成修订后的Accuracy或新医学真值。运行命令直接写在聊天，完整参数／身份见PROJECT_CONTEXT.md及results/pubmedqa_answer_review_dev_500_01_preparation.json。
 
 PubMedQA开发池已由用户亲自准备并通过实际核查：固定原作者提交1cbae8e，1000专家题减官方500测试得到500开发，MIRAGE测试ID／全题库规范化题干／记录中参考PMID交集均0。读取shape=(500,4)，标签yes／no／maybe为276／169／55；已有数据加载器直接复用。真实日志／资源及数据指纹见results/pubmedqa_development_prepare_01_validation.json，没有模型成绩。原准备记录保留历史状态；PR #1已合并，一次性例外结束，本轮恢复main提交推送。
 
@@ -42,7 +42,7 @@ PubMedQA开发池已由用户亲自准备并通过实际核查：固定原作者
 | retrieval_results_io.py | QA与回答审查共用流式文件流程；save_answer_review_results已通过10项本地检查，跳过不算未知调用，原QA闭卷／RAG输出对照一致 | 助手辅助，逐行中文注释，旧四函数AST未改 |
 | benchmark_data.py | BEIR读取与apply_query_rewrites已完成；MIRAGE全量／五单任务读取、四列问题表与独立gold字典已验收，旧函数不变 | 用户；助手未改核心 |
 | benchmark_eval.py | 原检索评测保留；evaluate_multiple_choice支持任务宏平均及PubMedQA F1，已用于500题真实无检索开发基线 | 用户；助手未改核心 |
-| run_benchmark_eval.py | 三方法检索／QA共用构造；公共步骤7项、回答审查入口9项本地检查通过，审查CLI尚待接入 | 用户；助手受托提取公共步骤及补常规格式检查 |
+| run_benchmark_eval.py | 三方法检索／QA共用构造；公共步骤7项、回答审查入口9项、CLI7项本地检查通过，真实全量审查待用户运行 | 用户；助手受托提取公共步骤及补常规格式检查 |
 | run_reranking_eval.py | 固定候选重排入口；四套重排dev已核对，旧历史资源异常继续披露；CLI统一--config且原业务函数不变 | 用户；助手只纠正CLI参数 |
 
 ## 数据维护模块
