@@ -22,7 +22,7 @@ from tokenizers import Tokenizer
 # 数据工具位于scripts/data，向上两级是项目根目录。
 ROOT = Path(__file__).resolve().parents[2]
 # 固定与现有Dense查询配置相同的前缀。
-QUERY_PREFIX = "Represent this sentence for searching relevant passages: "
+QUERY_PREFIX = "将此句子表示为便于检索相关段落的形式： "  # 历史构建器如再运行，长度诊断应使用当前中文查询指令。
 # 固定已经使用的模型缓存提交。
 MODEL_REVISION = "5c38ec7c405ec4b44b94cc5a9bb96e735b38267a"
 # 使用已核实存在的本地tokenizer文件。
@@ -300,7 +300,7 @@ def build(output_dir=None, root=ROOT, tokenizer_path=TOKENIZER_PATH):
             # 评分的两个口径应保持可解释对应。
             raise ValueError(f"Canonical/group mismatch: {case['id']}")
         # 跟随现有封装的换行预处理，再加查询前缀和特殊token。
-        query = QUERY_PREFIX + f"Report: {case['report']}\nQuestion: {case['question']}".replace("\n", " ")
+        query = QUERY_PREFIX + f"报告：{case['report']}\n问题：{case['question']}".replace("\n", " ")  # 与当前检索入口的中文标签保持一致。
         # 只计算查询输入，不把gold或预期行为编码。
         query_token_counts[case["id"]] = len(tokenizer.encode(query, add_special_tokens=True).ids)
     # 每个规则家族只能属于一个划分。

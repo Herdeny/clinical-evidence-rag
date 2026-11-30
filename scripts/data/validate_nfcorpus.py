@@ -90,7 +90,7 @@ def validate(tokenizer_path=DEFAULT_TOKENIZER):
     # 查询长度诊断只查看开发集输入。
     dev_texts = queries.loc[queries["_id"].isin(split_ids["dev"]), "text"]
     # 延续原有BGE检索提示。
-    prefix = "Represent this sentence for searching relevant passages: "
+    prefix = "将此句子表示为便于检索相关段落的形式： "  # 长度诊断采用与当前BGE配置相同的中文指令。
     # 模拟现有LangChain封装的换行处理。
     dev_lengths = [len(tokenizer.encode(prefix + text.replace("\n", " "), add_special_tokens=True).ids) for text in dev_texts]
     # 检查旧实验和用户核心模块未被数据准备改写。

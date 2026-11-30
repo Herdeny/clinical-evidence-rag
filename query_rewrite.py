@@ -17,12 +17,12 @@ def rewrite_query(query, *, llm):
     
     prompts = ChatPromptTemplate.from_messages([
         ("system", """
-        - Your task is to generate a single search query, without answering the question.
-        - You may refine the wording and keywords or use equivalent expressions without changing the meaning.
-        - Preserve all provided population characteristics, numerical values, units, negations, and examination purposes.
-        - Keep unknown conditions unknown. Do not infer or add diagnoses, medications, guideline names, or other missing information.
-        - Use the same language as the input.
-        - If no rewriting is needed, return the original query unchanged.
+        - 你的任务是生成一条检索查询，不回答问题。
+        - 可以优化措辞和关键词，或采用等义表达，但不得改变原意。
+        - 保留输入提供的全部人群特征、数值、单位、否定表达和检查目的。
+        - 对未知条件保持未知，不得推断或补充诊断、药物、指南名称或其他缺失信息。
+        - 使用与输入相同的语言。
+        - 如果无需改写，原样返回原查询。
          """),
         ("human", "{query}")  
     ])

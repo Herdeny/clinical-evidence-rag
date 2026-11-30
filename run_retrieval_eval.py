@@ -31,7 +31,7 @@ def main(method, cache_dir, cases_path, evidence_path, run_name, *, config_dir, 
             "cases_path": str(cases_path.resolve()),
             "corpus_name": "medical_v3",
             "evidence_path": str(evidence_path.resolve()),
-            "query_template": "Report: {report}\nQuestion: {question}"
+            "query_template": "报告：{report}\n问题：{question}"  # 与实际传给检索和评估的中文标签保持一致。
         }
     
     config["review"] = {"enabled": False}
@@ -65,7 +65,7 @@ def main(method, cache_dir, cases_path, evidence_path, run_name, *, config_dir, 
     
     if method in ("dense", "rrf"):
 
-        PREFIX = "Represent this sentence for searching relevant passages: "
+        PREFIX = "将此句子表示为便于检索相关段落的形式： "  # 与BGE配置中的中文检索指令保持一致。
         
         embedding_model = HuggingFaceEmbeddings(
             model_name="BAAI/bge-small-en-v1.5",

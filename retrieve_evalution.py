@@ -38,7 +38,7 @@ def evaluate_retrieval(cases, retrieve_fn, ks=(1, 3, 5), *, review_fn=None):
             "gold_evidence_ids": case['gold_evidence_ids'],
             "gold_evidence_groups": case['gold_evidence_groups']
         }
-        query = f"Report: {case['report']}\nQuestion: {case['question']}"
+        query = f"报告：{case['report']}\n问题：{case['question']}"  # 仅翻译标签，保留原报告及问题内容。
         time_1 = time.perf_counter()
         retrieved_results = retrieve_fn(query, max(ks))
         time_2 = time.perf_counter()
