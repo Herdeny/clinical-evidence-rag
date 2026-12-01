@@ -581,6 +581,108 @@ def build_answer_revision_graph(*, llm):  # 用户在同一模块连接已验收
     
     return builder.compile()
 
+def iter_answer_revisions(answer_records, review_records, *, llm, max_revisions=1, max_review_attempts=2):  # 助手准备两份输入的格式与关联检查，逐题驱动图的主体由用户完成。
+    if type(max_revisions) is not int or type(max_review_attempts) is not int: raise TypeError("revision and review budgets must be integers")  # 两类预算均不接受布尔值。
+    if max_revisions < 1 or max_review_attempts < 1: raise ValueError("revision and review budgets must be positive")  # 默认一次生成、每份候选两次审查。
+    if type(answer_records) is not list: raise TypeError("answer_records must be a list")  # 入口已经将原回答JSONL读取为列表。
+    if not answer_records: raise ValueError("answer_records is empty")  # 不把零题运行当作完成。
+    if type(review_records) is not list: raise TypeError("review_records must be a list")  # 旧审查输入同样来自保存的JSONL。
+    if not review_records: raise ValueError("review_records is empty")  # 本轮必须有可关联的旧审查记录。
+    review_by_id = {}  # 按题号查旧审查，不假设两份文件行序相同。
+    for review_record in review_records:  # 先检查整份旧审查的标识，尚不调用模型。
+        if type(review_record) is not dict: raise TypeError("each review record must be a dictionary")  # 每个JSONL对象使用字典。
+        query_id = review_record["query_id"]  # 缺少必需字段保留原生KeyError。
+        if type(query_id) is not str: raise TypeError("review query_id must be a string")  # 保留题号原类型。
+        if not query_id.strip(): raise ValueError("review query_id is blank")  # 空题号不能可靠关联。
+        if query_id in review_by_id: raise ValueError("duplicate review query_id")  # 不让后出现的记录覆盖前面的同题审查。
+        review_by_id[query_id] = review_record  # 保存完整外层审查记录，内层result才是单题审查包。
+    seen = set()  # 检查实际选中的原回答是否重复。
+    for record in answer_records:  # 所有选中输入都在首次模型调用前完成关联检查。
+        if type(record) is not dict: raise TypeError("each answer record must be a dictionary")  # 不把其他JSON类型当作回答记录。
+        query_id = record["query_id"]  # 原回答的题号用于查同题旧审查。
+        if type(query_id) is not str: raise TypeError("answer query_id must be a string")  # 不自动转换题号。
+        if not query_id.strip(): raise ValueError("answer query_id is blank")  # 拒绝无法关联的空标识。
+        if query_id in seen: raise ValueError("duplicate answer query_id")  # 一条原回答只产生一条本轮输出。
+        seen.add(query_id)  # 记录已经出现的题号。
+        task = record["task"]  # 保留题目所属任务。
+        if type(task) is not str: raise TypeError("task must be a string")  # 任务名维持原格式。
+        if not task.strip(): raise ValueError("task is blank")  # 拒绝空任务名。
+        original_result = record["result"]  # 读取完整原QA包，不只取answer正文。
+        if type(original_result) is not dict: raise TypeError("original result must be a dictionary")  # 接口失败也应保留完整错误包。
+        status = original_result["status"]  # 原QA错误会由用户主体跳过图执行。
+        if type(status) is not str: raise TypeError("original answer status must be a string")  # 先区分类型错误。
+        if status not in ("ok", "error"): raise ValueError("invalid original answer status")  # 不默认放行未知状态。
+        review_record = review_by_id[query_id]  # 缺少同题审查时保留以题号为内容的原生KeyError。
+        if review_record["task"] != task: raise ValueError("review task differs from answer task")  # 防止跨任务同号错配。
+        if review_record["original_answer_status"] != status: raise ValueError("reviewed original status differs from answer status")  # 确认旧审查对应同一版原回答状态。
+        initial_review = review_record["result"]  # 此处不是原QA包，而是旧单题审查包。
+        if status == "error":  # 原QA失败时旧审查也应未执行。
+            if initial_review is not None: raise ValueError("failed original answer must not have a review result")  # 不将错误题的其他内容误作审查来源。
+        else:  # 原QA成功时需要可用或失败但完整的旧审查记录。
+            if type(record["options"]) is not dict: raise TypeError("answer options must be a dictionary")  # 原选项来自原回答记录。
+            if type(record["hits"]) is not list: raise TypeError("answer hits must be a list")  # 复用已检索的原证据列表。
+            if type(initial_review) is not dict: raise TypeError("initial review must be a dictionary")  # 旧审查失败也应有完整错误包。
+            if type(initial_review["status"]) is not str: raise TypeError("initial review status must be a string")  # 状态类型单独检查。
+            if initial_review["status"] not in ("ok", "error"): raise ValueError("invalid initial review status")  # 原审查失败可合法进入图的停止分支。
+            if initial_review["original_query"] != original_result["original_query"] or initial_review["original_answer"] != original_result["answer"]: raise ValueError("initial review differs from the original question or answer")  # 不能把另一版答案的审查当反馈。
+    
+    graph = build_answer_revision_graph(llm=llm)
+    for record in tqdm(answer_records, desc="修订回答"):
+        original_result = record["result"]  # 本题完整原QA结果。
+        initial_review = review_by_id[record["query_id"]]["result"]  # 本题完整旧审查；原QA失败时为None。
+        output_record = {  # 每轮创建一份新的输出记录。
+            "query_id": record["query_id"],  # 本题题号。
+            "task": record["task"],  # 本题所属任务。
+            "original_result": original_result,  # 完整原QA结果。
+            "original_review_result": initial_review,  # 完整旧审查结果。
+            "result": original_result,  # 默认保留原结果，执行图后更新。
+            "stop_reason": "original_answer_error",  # 原QA失败时使用，执行图后更新。
+            "revision_latency_ms": None,  # 尚未执行图，没有耗时。
+            "revisions": 0,  # 尚未生成修订候选。
+            "max_revisions": max_revisions,  # 答案修订次数上限。
+            "max_review_attempts": max_review_attempts,  # 每份候选的审查次数上限。
+            "revision_result": None,  # 尚无候选生成结果。
+            "review_result": initial_review,  # 当前仍对应旧审查。
+            "revision_history": [],  # 每题独立的修订历史。
+        }
+        if original_result["status"] == "ok":
+            state = {  # 为本题创建独立的图初态。
+                "query": original_result["original_query"],  # 原问题。
+                "options": record["options"],  # 原选项。
+                "hits": record["hits"],  # 原检索证据。
+                "original_result": original_result,  # 完整原QA结果，保留作最终选择。
+                "answer": original_result["answer"],  # 当前处理的原答案。
+                "review_result": initial_review,  # 原答案对应的旧审查。
+                "revisions": 0,  # 尚未生成修订候选。
+                "max_revisions": max_revisions,  # 答案修订次数上限。
+                "max_review_attempts": max_review_attempts,  # 每份候选的审查次数上限。
+                "revision_result": None,  # 尚无候选生成结果。
+                "revision_history": [],  # 每题独立的修订历史。
+                "final_result": None,  # 尚未执行最终选择。
+                "stop_reason": None,  # 尚未确定结束原因。
+            }
+            review_start = perf_counter()
+            
+            try:   
+                final_state = graph.invoke(
+                    state,
+                    config={"recursion_limit": 2 * max_revisions + 2} # 怎么算的？
+                )
+            finally:
+                revision_latency_ms = (perf_counter() - review_start) * 1000
+                output_record["revision_latency_ms"] = revision_latency_ms
+            output_record.update({  # 更新已有记录，保留题号、原结果和耗时等字段。
+                "result": final_state["final_result"],  # 最终选定的完整QA结果。
+                "stop_reason": final_state["stop_reason"],  # 结束或采用候选的原因。
+                "revisions": final_state["revisions"],  # 实际生成候选的次数。
+                "revision_result": final_state["revision_result"],  # 完整候选生成结果。
+                "review_result": final_state["review_result"],  # 当前答案对应的完整审查。
+                "revision_history": final_state["revision_history"],  # 全部生成及复审轨迹。
+            })  # 原字典中未列出的字段保持原值。
+        yield output_record
+        
+
+
 def iter_answer_reviews(answer_records, *, llm, max_attempts=2):  # 逐题执行共用审查图，保留各轮结果和整次图执行耗时。
     if type(max_attempts) is not int: raise TypeError("max_attempts must be an integer")  # 预算必须是整数，不接受布尔值。
     if max_attempts < 1: raise ValueError("max_attempts must be positive")  # 总调用上限至少为一次。

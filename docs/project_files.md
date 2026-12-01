@@ -1,6 +1,6 @@
 # 现在应该看哪些文件
 
-**外层修订图已验收，下一步是逐题批量适配。** build_answer_revision_graph通过19项本地检查与14份冻结输入，真实两层图配固定响应验证采用／拒绝、两层预算、失败用量、异常传播及题间隔离；输入和旧定义保持，报告answer_revision_graph_validation_01.json，真实API0，不是修订准确率结果。先提交同步，再在同一evidence_review.py准备iter_answer_revisions的格式检查，由用户写一次构图／逐题13字段初态／计时／完整输出；复用原回答和原审查，不重复原500次调用。字段与后续原入口增量接入方向见PROJECT_CONTEXT.md首节，不新增文件或真实API调用。
+**逐题迭代器已验收，下一步补保存辅助。** iter_answer_revisions通过9项本地检查，500输入／500输出、原错误保留、逆序审查按题号关联、整批一次构图及题间独立；14题共28次固定响应，真实API0，不是实际修订成绩。混合失败四题输出与7次调用／已知未知用量、异常传播及首次调用前关联检查均通过，报告answer_revision_batch_validation_01.json，旧准备／失败报告保留。先同步，再由助手在原retrieval_results_io.py复用流式保存底座，补新增调用成本及原／最终评分对照；后续用户在原入口接第二份审查文件，不新建脚本或main。
 
 **此前已验收：答案修订节点。** AnswerRevisionState／answer_revision_node通过9项本地检查及14份冻结候选输入，反馈完整、一次生成、结果／旧审查／成本分开、输入不变、API超时未知用量和解析失败已知用量保留、预算及异常语义保持，真实API0；7fb41d9已推送。记录answer_revision_node_validation_01.json，旧两轮改错记录保留。最终选择节点只返回final_result／stop_reason，明确自洽且supported或partial才采用成功候选，其余保留完整原结果；具体顺序、字段来源与验收目标见PROJECT_CONTEXT.md第1节。
 

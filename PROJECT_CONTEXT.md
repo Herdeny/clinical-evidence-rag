@@ -14,7 +14,13 @@
 
 **最新验收：build_answer_revision_graph通过19项本地图级检查及14份冻结触发输入。** 真实编译外层图／审查子图执行零调用保留原答案、候选采用／拒绝、生成API或解析失败跳过复审、审查API／解析失败、坏引用修正或耗尽预算、两个阶段编程异常传播及共享图题间隔离。当前外层recursion_limit=4、生成上限1、每候选审查上限2；完整历史能逐次还原新增调用与已知／未知用量，不重复计算旧来源。14题按冻结审查明确False选中，固定响应共28次，不读gold、不算真实修订效果。输入与旧定义保持，报告results/answer_revision_graph_validation_01.json，旧准备报告保留，真实API／tokens0。两份冻结JSONL的SHA不变；助手一次辅助读取误用splitlines，已改文件行迭代，未改数据或核心，普通辅助错误不录工程案例。
 
-**下一核心任务：在同一evidence_review.py增量增加iter_answer_revisions(answer_records, review_records, *, llm, max_revisions=1, max_review_attempts=2)。** 现有iter_answer_reviews继续负责原答案审查；新薄迭代器负责复用两份已保存记录并逐题驱动修订图，输入／输出契约不同，不复制原审查或新建根目录脚本。按query_id关联原回答及原审查，助手准备格式／重复／缺失／身份检查和review_by_id；多余审查记录允许存在，以支持answer_records先按task／limit选子集。业务由用户写：整批构建一次完整图，逐题取原完整QA及原审查；原QA失败保留一条输出且不进图，其余新建13字段初态、测量graph.invoke总耗时，外层recursion_limit=2*max_revisions+2，保留完整最终状态的修订轨迹。所有输入各输出一条，当前500条仍是500条，只有14条触发新调用。字段约定见下段；之后才在原保存模块和main_answer_review／CLI增量接入第二份审查文件，不新建入口或复制main，不重跑原500次审查，真实运行仍由用户终端执行。
+**最新验收：iter_answer_revisions通过9项本地批量检查。** 原500条输入配逆序旧审查，实际输出500条且顺序保持，原超时题完整保留；整批构图一次、迭代惰性、各题历史独立。14条触发题共消费28次固定响应，其余485条零调用及1条原错误跳过；这不是新模型成绩。四题混合批次覆盖生成超时、坏引用修正、审查超时和生成解析失败，4输入／4输出、7次本地调用、5次已知／2次未知用量、示例tokens75；编程异常原样传播且已yield上一题不丢，关联缺失在任何新调用前拒绝。输入和旧定义保持，报告results/answer_revision_batch_validation_01.json，原preparation／review_01保留，真实API／tokens0。按约定先提交同步，再由助手完成保存辅助。
+
+**下一项：助手在现有retrieval_results_io.py补save_answer_revision_results(records, *, score_fn, config, run_name, result_dir)。** 复用原_save_streamed_results的逐题落盘、防覆盖与运行状态，不改核心或原保存函数。仅从revision_history每轮result及review_run.review_history每次review_result统计新增生成／审查调用和已知／未知用量，不累计原答案、原审查或最终结果副本；保存题级graph.invoke耗时和逐轮生成／审查耗时。score_fn沿用原选择题评分回调，分别评分原完整QA与最终完整QA，给出原／新指标、错转对／对转错、选项变化和选项不变的理由变化；不把gold传图。随后用户在原main_answer_review与原CLI增量接入review-results输入，修订分支同时指定现有benchmark供离线评分，不增加main或根目录脚本；原单纯审查路径保持。真实运行仍由用户在终端进行。
+
+**代码注释中的步数问题已实测核对：** 当前完整图一次生成路径经过revise／review／select三个业务节点，外层用2*max_revisions+2为每轮两节点、最终选择及结束留足步数。当前安装版本用同一真实触发输入和固定响应，recursion_limit=3实际抛GraphRecursionError，4正常完成；两者都只有两次本地模型替身调用。该上限是图执行步数，不是API次数；审查包装内的子图有独立max_review_attempts+1上限，审查预算和生成预算不合并。
+
+**迭代器业务任务保持：** 整批构建一次完整图，逐题取original_result=record.result及initial_review=review_by_id[query_id].result；原QA失败保留一条输出且不进图，其余新建13字段初态、测量graph.invoke总耗时，外层recursion_limit=2*max_revisions+2，保留完整最终状态的修订轨迹。所有输入各输出一条，当前500条仍是500条，只有14条触发新调用；审查额外记录允许存在，以支持原回答先按task／limit选子集。字段约定见下段；之后才在原保存模块和main_answer_review／CLI增量接入第二份审查文件，不新建入口或复制main，不重跑原500次审查，真实运行仍由用户终端执行。
 
 **迭代器输出约定：** query_id／task取原记录；original_result取record.result；original_review_result取同题旧审查记录result（原QA失败时None）；result取图final_result，供旧选择题评分接口读取，原QA失败时保留原错误QA包；stop_reason取图字段，原QA失败时original_answer_error；revision_latency_ms只测本题graph.invoke，跳过时None；revisions／max_revisions／max_review_attempts／revision_result／review_result／revision_history取最终图状态，跳过时分别0／传入上限／传入上限／None／None／[]。result与revision_result可能指向同一候选完整QA包，但新增成本只累计revision_history每项result及其review_run.review_history，不累计这些副本或旧来源。无需再次检索、调用旧审查或给模型传题号／标准答案。
 
