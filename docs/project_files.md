@@ -1,6 +1,6 @@
 # 现在应该看哪些文件
 
-**逐题迭代器已验收，下一步补保存辅助。** iter_answer_revisions通过9项本地检查，500输入／500输出、原错误保留、逆序审查按题号关联、整批一次构图及题间独立；14题共28次固定响应，真实API0，不是实际修订成绩。混合失败四题输出与7次调用／已知未知用量、异常传播及首次调用前关联检查均通过，报告answer_revision_batch_validation_01.json，旧准备／失败报告保留。先同步，再由助手在原retrieval_results_io.py复用流式保存底座，补新增调用成本及原／最终评分对照；后续用户在原入口接第二份审查文件，不新建脚本或main。
+**迭代器及保存辅助已验收，下一步接原入口。** iter_answer_revisions的9项本地检查通过，500输入／500输出、原错误保留，已以b13d31e同步。助手在原retrieval_results_io.py完成save_answer_revision_results并通过11项检查，复用流式底座、原评分回调，新增成本不重计旧来源／最终副本，双向评分变化及三种耗时分别记录；故障保留、防覆盖、未知用量和旧定义保持通过。报告answer_revision_io_validation_01.json，真实API0，非医疗夹具只验证软件。先同步保存辅助，再用户在原main_answer_review接第二份审查文件和离线评分，不新增脚本或main；参数与身份读取由助手准备。
 
 **此前已验收：答案修订节点。** AnswerRevisionState／answer_revision_node通过9项本地检查及14份冻结候选输入，反馈完整、一次生成、结果／旧审查／成本分开、输入不变、API超时未知用量和解析失败已知用量保留、预算及异常语义保持，真实API0；7fb41d9已推送。记录answer_revision_node_validation_01.json，旧两轮改错记录保留。最终选择节点只返回final_result／stop_reason，明确自洽且supported或partial才采用成功候选，其余保留完整原结果；具体顺序、字段来源与验收目标见PROJECT_CONTEXT.md第1节。
 

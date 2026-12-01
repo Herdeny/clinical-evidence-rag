@@ -185,6 +185,110 @@ def save_answer_review_results(records, *, config, run_name, result_dir):  # 保
     return _save_streamed_results(records, summarize_fn=summarize, config=config, run_name=run_name, result_dir=result_dir)  # 共用逐题写入、防覆盖及中断保存。
 
 
+def save_answer_revision_results(records, *, score_fn, config, run_name, result_dir):  # 保存修订轨迹，并复用调用方评分及原流式落盘底座。
+    from collections import Counter  # 统计最终停止原因，不重新决定答案采用策略。
+    from math import isfinite  # 拒绝无穷或非数耗时。
+    from numbers import Real  # 验证实际测量值，排除布尔值。
+    from statistics import mean, median  # 分别汇总图、生成和审查耗时。
+    if not callable(score_fn): raise TypeError("score_fn must be callable")  # 沿用原QA保存接口的评分回调约定。
+    def summarize(saved):  # 所有逐题记录写入之后才评分及汇总。
+        if not saved: raise ValueError("revision records are empty")  # 零题不能生成有效评测摘要。
+        originals, generation_results, review_results, query_ids = [], [], [], []  # 分开历史原答案、新生成和新审查。
+        elapsed_values = {"revision_latency_ms": [], "qa_latency_ms": [], "review_latency_ms": []}  # 三种耗时各自保留测量范围。
+        for record in saved:  # 验证已经保存的输出结构，不改变用户选择结果。
+            if type(record) is not dict: raise TypeError("revision record must be a dictionary")  # 每题输出使用字典。
+            query_id = record["query_id"]  # 题号只用于评分和关联，不送入模型。
+            if type(query_id) is not str: raise TypeError("query_id must be a string")  # 保留原题号类型。
+            if not query_id.strip(): raise ValueError("query_id is blank")  # 空题号无法可靠比较前后结果。
+            query_ids.append(query_id)  # 保留已保存记录顺序。
+            original, final = record["original_result"], record["result"]  # 取两个完整QA包，而不是当前候选answer。
+            if type(original) is not dict or type(final) is not dict: raise TypeError("original and final results must be dictionaries")  # 错误QA也应有完整结果包。
+            if type(original["status"]) is not str or type(final["status"]) is not str: raise TypeError("original and final QA statuses must be strings")  # 类型错误不转换为取值错误。
+            if original["status"] not in ("ok", "error") or final["status"] not in ("ok", "error"): raise ValueError("invalid original or final QA status")  # 失败题仍计入评分分母。
+            if final["original_query"] != original["original_query"]: raise ValueError("final result belongs to a different query")  # 不允许跨题结果混入评分。
+            reason = record["stop_reason"]  # 原样记录核心选择节点给出的原因。
+            if type(reason) is not str: raise TypeError("stop_reason must be a string")  # 不替核心编造停止原因。
+            if not reason.strip(): raise ValueError("stop_reason is blank")  # 每题完成后必须能解释结束原因。
+            count, budget, review_budget = record["revisions"], record["max_revisions"], record["max_review_attempts"]  # 两层预算分别验证。
+            if any(type(value) is not int for value in (count, budget, review_budget)): raise TypeError("revision and review counts must be integers")  # 布尔值不作为次数。
+            if count < 0 or budget < 1 or count > budget or review_budget < 1: raise ValueError("invalid revision or review counts")  # 不允许轨迹超出声明预算。
+            history = record["revision_history"]  # 新增成本只从实际生成历史出发。
+            if type(history) is not list: raise TypeError("revision_history must be a list")  # 不把单条字典当完整历史。
+            if len(history) != count: raise ValueError("revision history length differs from revisions")  # 每次生成对应一条记录。
+            elapsed = record["revision_latency_ms"]  # 整题图调用耗时，包含零模型调用的路由时间。
+            if original["status"] == "error":  # 原QA失败题保留结果，但没有执行修订图。
+                if count != 0 or elapsed is not None or final != original: raise ValueError("failed original must be retained without revision attempts or latency")  # 跳过不伪造成功、调用或耗时。
+            else:  # 原QA成功题都执行了图，即使最终没有触发生成。
+                if elapsed is None: raise ValueError("graph latency is required for usable original answers")  # 不把未测量的耗时当作零。
+                elapsed_values["revision_latency_ms"].append(elapsed)  # 之后统一检查数值格式。
+            if count == 0:  # 无新生成时不能出现无来源候选。
+                if record["revision_result"] is not None or final != original: raise ValueError("unrevised record must retain original without candidate")  # 保持轨迹身份一致。
+            for index, item in enumerate(history, start=1):  # 遍历所有生成轮次，不只统计最后一轮。
+                if type(item) is not dict: raise TypeError("revision history item must be a dictionary")  # 每轮应有独立生成记录。
+                if type(item["revision"]) is not int: raise TypeError("revision index must be an integer")  # 轮次不接受布尔值。
+                if item["revision"] != index: raise ValueError("revision history sequence is invalid")  # 轨迹按一开始连续编号。
+                generated = item["result"]  # 本次生成结果可能是API或解析失败。
+                if type(generated) is not dict: raise TypeError("generation result must be a dictionary")  # 所有调用均应保留完整结果包。
+                if type(generated["status"]) is not str: raise TypeError("generation status must be a string")  # 原始状态类型单独检查。
+                if generated["status"] not in ("ok", "error"): raise ValueError("invalid generation status")  # 不静默漏掉失败成本。
+                generation_results.append(generated)  # 只统计这一份本次生成结果。
+                elapsed_values["qa_latency_ms"].append(item["qa_latency_ms"])  # 生成耗时来自原节点实测。
+                run = item["review_run"]  # 生成失败时没有候选复审。
+                if run is None:  # 无复审记录时本轮应是生成失败。
+                    if generated["status"] == "ok": raise ValueError("successful candidate is missing its review run")  # 不把未完成轨迹当成完成评测。
+                    continue  # 未执行的审查不记未知用量或零用量调用。
+                if type(run) is not dict: raise TypeError("review_run must be a dictionary or None")  # 保留原四字段审查包。
+                if generated["status"] != "ok": raise ValueError("failed generation must not have candidate reviews")  # 不接受与流程不符的审查来源。
+                attempts, max_attempts, audit_history = run["attempts"], run["max_attempts"], run["review_history"]  # 子图次数独立于生成次数。
+                if type(attempts) is not int or type(max_attempts) is not int: raise TypeError("review attempt counts must be integers")  # 不自动转换审查计数。
+                if attempts < 1 or attempts > max_attempts or max_attempts != review_budget: raise ValueError("invalid candidate review budget or attempts")  # 轨迹采用实际公开预算。
+                if type(audit_history) is not list: raise TypeError("review_history must be a list")  # 审查逐轮列表不能丢失。
+                if len(audit_history) != attempts: raise ValueError("review history length differs from attempts")  # 每次审查对应一条记录。
+                for attempt_index, attempt in enumerate(audit_history, start=1):  # 包括后来修正成功题中的首次失败审查。
+                    if type(attempt) is not dict: raise TypeError("review history item must be a dictionary")  # 每轮审查保留独立字典。
+                    if type(attempt["attempt"]) is not int: raise TypeError("review attempt index must be an integer")  # 轮次类型错误保留TypeError。
+                    if attempt["attempt"] != attempt_index: raise ValueError("review history sequence is invalid")  # 连续顺序与计数对应。
+                    reviewed = attempt["review_result"]  # 不使用重复保存的末轮结果计算成本。
+                    if type(reviewed) is not dict: raise TypeError("review attempt result must be a dictionary")  # 接口失败也需要完整错误包。
+                    if type(reviewed["status"]) is not str: raise TypeError("review attempt status must be a string")  # 不将类型错误伪装成未知状态。
+                    if reviewed["status"] not in ("ok", "error"): raise ValueError("invalid review attempt status")  # 失败审查同样计入实际调用数。
+                    review_results.append(reviewed)  # 每次审查只统计一次。
+                    elapsed_values["review_latency_ms"].append(attempt["review_latency_ms"])  # 每次审查耗时与图总耗时分别保留。
+                if run["review_result"] != audit_history[-1]["review_result"]: raise ValueError("final candidate review differs from its last attempt")  # 汇总末轮引用不能脱离原轨迹。
+            if history:  # 有生成时外层候选应对应最后一次完整结果。
+                if record["revision_result"] != history[-1]["result"]: raise ValueError("candidate differs from last generation result")  # 不混入其他轮候选。
+                if final not in (original, record["revision_result"]): raise ValueError("final result has no original or candidate source")  # 不拼造新的QA响应包。
+                if history[-1]["review_run"] is not None and record["review_result"] != history[-1]["review_run"]["review_result"]: raise ValueError("current review differs from candidate history")  # 当前审查与最后候选对应。
+            originals.append({"query_id": query_id, "task": record["task"], "result": original})  # 给同一个评分回调提供原基线预测。
+        if len(query_ids) != len(set(query_ids)): raise ValueError("duplicate revision query_id")  # 不能重复题目后再声称是完整评测。
+        for values in elapsed_values.values():  # 验证三种计时，原失败题的None已排除。
+            for elapsed in values:  # 每次实测值都保留原含义。
+                if isinstance(elapsed, bool) or not isinstance(elapsed, Real): raise TypeError("latency must be a real number")  # 不把布尔值当毫秒。
+                if not isfinite(elapsed) or elapsed < 0: raise ValueError("latency must be finite and nonnegative")  # 非法时间不能参与平均。
+        original_eval, original_metrics = score_fn(originals)  # 用既有评分计算同一题集的原答案指标。
+        final_eval, metrics = score_fn(saved)  # 评分读取外层result，候选是否采用已由核心决定。
+        if set(original_eval["query_id"]) != set(query_ids) or set(final_eval["query_id"]) != set(query_ids): raise ValueError("score rows differ from saved query ids")  # 回调评分必须覆盖同一题集。
+        original_scores = original_eval.set_index("query_id", verify_integrity=True).loc[query_ids]  # 按题号关联，不假定评分表行序。
+        final_scores = final_eval.set_index("query_id", verify_integrity=True).loc[query_ids]  # 与原评分使用相同顺序。
+        comparison = {  # 只比较评分结果，不用gold重新选择答案。
+            "wrong_to_right": int(((original_scores["correct"] == 0) & (final_scores["correct"] == 1)).sum()),  # 原错新对题数。
+            "right_to_wrong": int(((original_scores["correct"] == 1) & (final_scores["correct"] == 0)).sum()),  # 原对新错题数同样报告。
+            "answer_choice_changed_count": sum(row["original_result"]["status"] == "ok" and row["result"]["status"] == "ok" and row["original_result"]["answer"]["answer_choice"] != row["result"]["answer"]["answer_choice"] for row in saved),  # 仅统计最终采用结果的选项变化。
+            "reason_changed_without_choice_count": sum(row["original_result"]["status"] == "ok" and row["result"]["status"] == "ok" and row["original_result"]["answer"]["answer_choice"] == row["result"]["answer"]["answer_choice"] and row["original_result"]["answer"]["reason"] != row["result"]["answer"]["reason"] for row in saved),  # 选项相同但理由有变化的题数。
+        }  # 被拒候选的变化仍可从逐题历史查看。
+        accepted_count = sum(row["stop_reason"] == "revision_accepted" for row in saved)  # 采用不表示回答正确。
+        triggered_count = sum(row["revisions"] > 0 for row in saved)  # 实际发生至少一次新生成的题数。
+        revision = {"query_count": len(saved), "original_error_count": sum(row["original_result"]["status"] == "error" for row in saved), "triggered_count": triggered_count, "not_revised_count": len(saved) - triggered_count, "accepted_count": accepted_count, "retained_original_count": len(saved) - accepted_count, "stop_reasons": dict(Counter(row["stop_reason"] for row in saved)), "count_scope": "accepted_count counts candidate selections, not correct answers"}  # 题级采用和模型调用分开统计。
+        call_results = generation_results + review_results  # 只包含新生成与新审查，不包含历史原调用。
+        token_fields = ("input_tokens", "output_tokens", "total_tokens")  # 沿用已有token字段。
+        known_usage = [result["usage_metadata"] for result in call_results if isinstance(result.get("usage_metadata"), dict) and all(type(result["usage_metadata"].get(key)) is int and result["usage_metadata"][key] >= 0 for key in token_fields)]  # 完整已知用量才求和，包括解析和引用失败。
+        generation = {"query_count": triggered_count, "call_count": len(call_results), "answer_generation_call_count": len(generation_results), "review_call_count": len(review_results), "ok_count": sum(result["status"] == "ok" for result in call_results), "error_count": sum(result["status"] == "error" for result in call_results), "usage_known_count": len(known_usage), "usage_unknown_count": len(call_results) - len(known_usage), "known_token_totals": {key: sum(usage[key] for usage in known_usage) if known_usage else None for key in token_fields}, "usage_scope": "New generation and all candidate review attempts only; includes known usage of failed attempts; excludes historical results, final-result copies and unknown usage"}  # 不将未知调用记成零token。
+        scopes = {"revision_latency_ms": "graph.invoke wall time per usable-original question, including zero-call routing; excludes graph construction and saving", "qa_latency_ms": "per new answer-generation attempt", "review_latency_ms": "per new candidate-review attempt"}  # 明确区分总图和单次模型调用耗时。
+        latency = {field: {"count": len(values), "mean": mean(values) if values else None, "median": median(values) if values else None, "scope": scopes[field]} for field, values in elapsed_values.items()}  # 未执行阶段不伪造零耗时。
+        return {"original_metrics": original_metrics, "metrics": metrics, "comparison": comparison, "revision": revision, "generation": generation, "latency": latency, "per_query": final_eval.to_dict(orient="records")}  # 原始轨迹仍完整保存在JSONL。
+    return _save_streamed_results(records, summarize_fn=summarize, config=config, run_name=run_name, result_dir=result_dir)  # 复用防覆盖、逐题flush及失败保留原异常。
+
+
 # 按实际检索方法验证运行元数据，同时兼容旧的顶层配置。
 def _validate_method_metadata(config, method):
     # 单路方法的模型或实现信息属于该方法自己的配置。
