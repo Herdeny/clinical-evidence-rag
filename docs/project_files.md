@@ -1,6 +1,10 @@
 # 现在应该看哪些文件
 
-**完整500题修订已验收，当前收尾负结果并规划无反馈对照。** pubmedqa_answer_revision_dev_500_01输出500条，14题28新调用、12采用2拒绝，4错转对／4对转错，原／最终均384／500；Macro-F1 0.616550→0.616493，新增421039 tokens，67引用可回查。14题原参考论文都已检入，4退步均过自洽门控且1条supported；不能只归因漏检。触发题平均7.373秒，CLI1:45.13，报告同名前缀_validation.json；旧smoke和原件保持，助手API0。详情及14题表见benchmark_scope.md#answer-revision-dev-500，ENG-030追加真实工程复盘。修订保留可选、当前核心不改；下一项是同中文条件的无反馈重答对照，开关及实验尚未实现／运行，最终MIRAGE仍未使用。
+**当前阶段已完成：无反馈重答真实500题及配对分析已验收。** pubmedqa_answer_revision_no_feedback_dev_500_01仍同14题触发，原384／500→383／500，Macro-F1 0.616550→0.615111；0升1降，5采用／8不自洽拒绝／1复审失败。无反馈13／14原始候选未改选，唯一18005142改选与gold不符且被判supported；24172579两次引用都增加vs后的句点，严格拒绝后保留原结果。实际29调用（14生成／15审查）共426590 tokens全已知，含失败轮；64条可用引用回查通过。报告results/pubmedqa_answer_revision_no_feedback_dev_500_01_validation.json，原件及准备记录保持，助手API0。带反馈384／500、无反馈383／500仅差1题，均未优于原RAG，修订继续可选；下一阶段先核对公开评测与原有接口再推进缺口驱动有限补查，尚未实现。按用户最新要求，本项代码、两组实测及分析集中收尾，不逐小步提交。
+
+**此前本地接线验收：** 原evidence_review.py／run_benchmark_eval.py增量支持use_feedback=True及可选--no-revision-feedback，默认行为／命名／旧门控保持；固定响应完整500题同14触发／28调用，真实CLI与独立审查重试通过9项检查。软件记录answer_revision_feedback_control_validation_01.json不当真实成绩；后续真实运行29调用单列。未新增状态、根目录脚本、保存函数或模型，原qa_core.py与保存模块保持。
+
+**此前完整500题修订已验收。** pubmedqa_answer_revision_dev_500_01输出500条，14题28新调用、12采用2拒绝，4错转对／4对转错，原／最终均384／500；Macro-F1 0.616550→0.616493，新增421039 tokens，67引用可回查。14题原参考论文都已检入，4退步均过自洽门控且1条supported；不能只归因漏检。触发题平均7.373秒，CLI1:45.13，报告同名前缀_validation.json；旧smoke和原件保持，助手API0。详情及两组14题配对表见benchmark_scope.md#answer-revision-no-feedback-dev-500，ENG-030追加工程复盘；最终MIRAGE仍未使用。
 
 **此前已验收：答案修订节点。** AnswerRevisionState／answer_revision_node通过9项本地检查及14份冻结候选输入，反馈完整、一次生成、结果／旧审查／成本分开、输入不变、API超时未知用量和解析失败已知用量保留、预算及异常语义保持，真实API0；7fb41d9已推送。记录answer_revision_node_validation_01.json，旧两轮改错记录保留。最终选择节点只返回final_result／stop_reason，明确自洽且supported或partial才采用成功候选，其余保留完整原结果；具体顺序、字段来源与验收目标见PROJECT_CONTEXT.md第1节。
 

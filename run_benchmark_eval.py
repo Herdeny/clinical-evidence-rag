@@ -344,12 +344,15 @@ def main_qa(config_dir, benchmark_path,
         if searcher is not None:
             searcher.close()
 
-def main_answer_review(config_dir, answers_path, *, model_name, task=None, limit=None, run_name=None, reviews_path=None, benchmark_path=None):  # 在原入口按是否提供旧审查文件选择处理方式。
+def main_answer_review(config_dir, answers_path, *, model_name, task=None, limit=None, run_name=None, reviews_path=None, benchmark_path=None, use_feedback=True):  # 沿用原入口，反馈开关只控制修订生成时是否提供旧答案和审查。
     from importlib.metadata import version  # 记录实际图框架版本，不读取密钥或环境变量。
+    if type(use_feedback) is not bool: raise TypeError("use_feedback must be a boolean")  # 拒绝字符串或整数冒充开关。
+    if not use_feedback and reviews_path is None: raise ValueError("disabling revision feedback requires reviews_path")  # 原单纯审查分支没有答案修订反馈可关闭。
     if (reviews_path is None) != (benchmark_path is None): raise ValueError("revision requires both reviews_path and benchmark_path")  # 修订必须同时具备旧审查和离线评分题库。
     root = Path(__file__).resolve().parent
     max_attempts = 2  # 本轮固定总调用预算，同一个值用于编排和公开元数据。
     name_prefix = "answer_revision" if reviews_path is not None else "answer_review"  # 原审查默认名保持，修订使用独立可解释前缀。
+    if not use_feedback: name_prefix += "_no_feedback"  # 仅为新增对照区分默认名称，显式run_name仍由下一行优先采用。
     run_name = run_name if run_name else f"{name_prefix}_{task or 'all'}_{model_name}"  # 显式名称优先，不增加必填参数或时间戳。
     check_output_paths(root / "results", (run_name,))  # 提前检查本轮三份输出，单元素元组需要逗号。
     answer_records = []  # 收集原回答记录。
@@ -452,6 +455,7 @@ def main_answer_review(config_dir, answers_path, *, model_name, task=None, limit
             "revision_control": {  # 只记录公开设置，不放客户端、环境或gold内容。
                 "framework": "langgraph",  # 实际执行已经验收的修订图。
                 "framework_version": version("langgraph"),  # 本轮安装版本。
+                "use_feedback": use_feedback,  # 记录实际传给生成节点的开关，与历史feedback共同回查实验条件。
                 "max_revisions": max_revisions,  # 与用户传给迭代器的生成预算一致。
                 "max_review_attempts": max_attempts,  # 与传给迭代器的每候选审查预算一致。
                 "outer_recursion_limit": 2 * max_revisions + 2,  # 沿用已实测通过的外层图步数公式。
@@ -460,7 +464,7 @@ def main_answer_review(config_dir, answers_path, *, model_name, task=None, limit
             },  # 原单纯审查分支继续使用原review_control。
         })  # 不更改原回答和旧审查文件。
         score_fn = partial(evaluate_multiple_choice, questions_df, gold_answers)
-        records = iter_answer_revisions(answer_records, review_records, llm=llm, max_revisions=max_revisions, max_review_attempts=max_attempts)
+        records = iter_answer_revisions(answer_records, review_records, llm=llm, max_revisions=max_revisions, max_review_attempts=max_attempts, use_feedback=use_feedback)  # 将入口开关传入用户完成的批量图流程。
         return save_answer_revision_results(records, score_fn=score_fn, config=config, run_name=run_name, result_dir= root / "results")
     
     records = iter_answer_reviews(answer_records, llm=llm, max_attempts=max_attempts)  # 创建图批量生成器，调用预算与记录一致。
@@ -488,6 +492,7 @@ if __name__ == "__main__":
     parser.add_argument("--benchmark", type=Path, default=None) # QA 题库路径，同时决定是否进入 QA 分支
     parser.add_argument("--answer-results", type=Path, default=None, help="审查或修订已保存的回答JSONL")  # 原回答路径继续沿用现有参数。
     parser.add_argument("--review-results", type=Path, default=None, help="复用已保存的审查JSONL执行答案修订")  # 第二份输入存在时才进入新增修订分支。
+    parser.add_argument("--no-revision-feedback", dest="use_feedback", action="store_false", default=True, help="在答案修订分支重新作答时不提供原答案和审查反馈")  # 不传时保持原行为，传入此标志才将开关设为False。
     parser.add_argument("--model-name", default="deepseek_flash") # 选择已有 LLM 配置
     parser.add_argument("--task", default=None) # 选择子任务，例如 pubmedqa, 默认读取全部任务
     parser.add_argument("--limit", type=int, default=None) # 可选题数上限，默认处理全部选中题目
@@ -499,6 +504,8 @@ if __name__ == "__main__":
     
                             
     args = parser.parse_args()
+    if not args.use_feedback and args.review_results is None:  # 关闭反馈只对复用旧审查的修订分支有意义。
+        parser.error("--no-revision-feedback requires --review-results")  # 在构造客户端或创建输出前拒绝无效参数组合。
     if args.review_results is not None and (args.answer_results is None or args.benchmark is None):  # 修订使用原回答、旧审查和公开评分题库三份输入。
         parser.error("--review-results requires --answer-results and --benchmark")  # 在创建客户端或写文件前拒绝不完整参数。
     if args.review_results is None and args.answer_results is not None and args.benchmark is not None:  # 原单纯审查与直接题库生成的旧互斥关系保持。
@@ -522,7 +529,7 @@ if __name__ == "__main__":
     mode = args.mode
     
     if answer_results_path is not None:
-        summary = main_answer_review(config_dir, answer_results_path, model_name=model_name, task=task, limit=limit, run_name=run_name, reviews_path=args.review_results, benchmark_path=benchmark)  # 复用原入口，新增输入均为可选关键字参数。
+        summary = main_answer_review(config_dir, answer_results_path, model_name=model_name, task=task, limit=limit, run_name=run_name, reviews_path=args.review_results, benchmark_path=benchmark, use_feedback=args.use_feedback)  # 沿用原入口并转交命令行布尔值。
         summary_keys = ("original_metrics", "metrics", "comparison", "revision", "generation", "latency") if args.review_results is not None else ("review", "generation", "latency")  # 修订显示前后评分，原审查显示字段保持。
         print(json.dumps({key: summary[key] for key in summary_keys}, ensure_ascii=False, indent=2))  # 逐题原始内容仍由保存函数写入JSONL。
     elif benchmark:

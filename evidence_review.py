@@ -363,7 +363,8 @@ def build_answer_review_graph(*, llm):
     return builder.compile()
     
 
-def answer_revision_node(state: AnswerRevisionState, *, llm):  # 只生成一次候选，核心调用／计时／历史由用户完成。
+def answer_revision_node(state: AnswerRevisionState, *, llm, use_feedback=True):  # 反馈开关由构图层绑定，一次候选生成的业务逻辑仍由用户完成。
+    if type(use_feedback) is not bool: raise TypeError("use_feedback must be a boolean")  # 开关只接受True或False，不把字符串或数字当作布尔值。
     if type(state) is not dict: raise TypeError("state must be a dictionary")  # TypedDict运行时仍是普通字典。
     revisions, max_revisions = state["revisions"], state["max_revisions"]  # 读取重新作答预算，不使用旧审查attempts。
     if type(revisions) is not int or type(max_revisions) is not int: raise TypeError("revision counts must be integers")  # 布尔值不能当次数。
@@ -379,10 +380,13 @@ def answer_revision_node(state: AnswerRevisionState, *, llm):  # 只生成一次
     if type(review_result["review"]) is not dict: raise TypeError("review must be a dictionary")  # 下游生成需要结构化审查正文。
     if review_result["original_query"] != state["query"] or review_result["original_answer"] != state["answer"]: raise ValueError("review does not match the current question and answer")  # 防止把另一题或旧版本审查喂给当前答案。
     
-    feedback = {
-        "previous_answer": state["answer"],
-        "review": state["review_result"]["review"] 
-    }
+    
+    feedback = None
+    if use_feedback:
+        feedback = {
+            "previous_answer": state["answer"],
+            "review": state["review_result"]["review"] 
+        }
     
     review_start = perf_counter()
     try:
@@ -533,12 +537,13 @@ def select_final_answer_node(state: AnswerRevisionState):  # 输入检查由助�
 }
 
 
-def build_answer_revision_graph(*, llm):  # 用户在同一模块连接已验收的修订、复审和最终选择节点。
+def build_answer_revision_graph(*, llm, use_feedback=True):  # 整张图共用同一个反馈设置，用户将其绑定到生成节点。
     builder = StateGraph(AnswerRevisionState)
     review_graph = build_answer_review_graph(llm=llm)
     revise_fn = partial(
         answer_revision_node,
-        llm=llm    
+        llm=llm,
+        use_feedback=use_feedback
     )
     review_fn = partial(
         review_revised_answer_node,
@@ -581,7 +586,8 @@ def build_answer_revision_graph(*, llm):  # 用户在同一模块连接已验收
     
     return builder.compile()
 
-def iter_answer_revisions(answer_records, review_records, *, llm, max_revisions=1, max_review_attempts=2):  # 助手准备两份输入的格式与关联检查，逐题驱动图的主体由用户完成。
+def iter_answer_revisions(answer_records, review_records, *, llm, max_revisions=1, max_review_attempts=2, use_feedback=True):  # 批量入口接收同一个反馈设置，用户将其交给构图函数。
+    if type(use_feedback) is not bool: raise TypeError("use_feedback must be a boolean")  # 在开始批量模型调用前拒绝含糊的开关类型。
     if type(max_revisions) is not int or type(max_review_attempts) is not int: raise TypeError("revision and review budgets must be integers")  # 两类预算均不接受布尔值。
     if max_revisions < 1 or max_review_attempts < 1: raise ValueError("revision and review budgets must be positive")  # 默认一次生成、每份候选两次审查。
     if type(answer_records) is not list: raise TypeError("answer_records must be a list")  # 入口已经将原回答JSONL读取为列表。
@@ -626,7 +632,7 @@ def iter_answer_revisions(answer_records, review_records, *, llm, max_revisions=
             if initial_review["status"] not in ("ok", "error"): raise ValueError("invalid initial review status")  # 原审查失败可合法进入图的停止分支。
             if initial_review["original_query"] != original_result["original_query"] or initial_review["original_answer"] != original_result["answer"]: raise ValueError("initial review differs from the original question or answer")  # 不能把另一版答案的审查当反馈。
     
-    graph = build_answer_revision_graph(llm=llm)
+    graph = build_answer_revision_graph(llm=llm, use_feedback=use_feedback)
     for record in tqdm(answer_records, desc="修订回答"):
         original_result = record["result"]  # 本题完整原QA结果。
         initial_review = review_by_id[record["query_id"]]["result"]  # 本题完整旧审查；原QA失败时为None。
