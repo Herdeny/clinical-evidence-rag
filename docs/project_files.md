@@ -1,6 +1,6 @@
 # 现在应该看哪些文件
 
-**入口已验收，当前等待用户真实联调。** 用户接通原main_answer_review修订分支，7项本地端到端检查通过：500条完整输出、14题28次固定响应、真实CLI前6条仅1题触发、不落入旧审查、原失败和未知成本保留、输入及源码身份完整。报告answer_revision_entry_validation_01.json，真实API／模型构造／.env读取0，临时输出清理，旧准备报告保留。先同步，再由用户执行pubmedqa_answer_revision_smoke_6_01（--limit 6）：前5题保留，第6题首个触发，最多一次新生成加两次审查；只作联调。确认后才跑完整500题中的14条触发，真实效果尚未测量，不新增脚本或main。
+**真实联调已通过，当前等待用户完整500题对照。** pubmedqa_answer_revision_smoke_6_01实际6输出／1题触发、1生成＋1复审，A改B与公开标签一致，候选自洽且partial，4条exact引用可回查；新增29634 tokens，CLI7.81s／RSS320460KiB／退出0。原来源、反馈、用量、评分及日志指纹核对通过，报告同名前缀_validation.json，助手API0。六题仅联调。先同步记录，再用户运行pubmedqa_answer_revision_dev_500_01，去掉limit处理500条／14题新调用，原失败保留，不拼smoke结果；完整质量与退步情况待评测，中文修订和旧英文基础提示词条件差异继续说明。
 
 **此前已验收：答案修订节点。** AnswerRevisionState／answer_revision_node通过9项本地检查及14份冻结候选输入，反馈完整、一次生成、结果／旧审查／成本分开、输入不变、API超时未知用量和解析失败已知用量保留、预算及异常语义保持，真实API0；7fb41d9已推送。记录answer_revision_node_validation_01.json，旧两轮改错记录保留。最终选择节点只返回final_result／stop_reason，明确自洽且supported或partial才采用成功候选，其余保留完整原结果；具体顺序、字段来源与验收目标见PROJECT_CONTEXT.md第1节。
 
