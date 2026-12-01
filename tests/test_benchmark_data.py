@@ -1,4 +1,4 @@
-# 验证用户的BEIR读取接口，不实现该接口或运行检索。
+# 验证BEIR数据读取接口。
 """Contract checks for the learner-owned BEIR dataset adapter."""
 
 # 生成临时的标准TSV文件。
@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 # 表格输出属于既定读取契约。
 import pandas as pd
-# 导入用户已保存的实际实现。
+# 导入实际数据适配函数。
 from benchmark_data import load_beir_dataset
 
 # 测试代码位于根目录tests下。
@@ -159,7 +159,7 @@ class BenchmarkDataTests(unittest.TestCase):
             write_fixture(directory, corpus, queries, qrels)
             # 应报告输入错误而不是保留最后一次赋值。
             with self.assertRaises(ValueError):
-                # 执行实际用户实现。
+                # 执行实际数据适配函数。
                 load_beir_dataset(directory)
 
     # 相关性等级应按原整数解析，不能把无效小数舍入成有效标签。

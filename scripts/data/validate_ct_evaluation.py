@@ -115,7 +115,7 @@ def validate(root=ROOT):
         reviews = list(csv.DictReader(stream))
     # 不能将空复核表写成已审核标注。
     checks["all_dev_reviews_pending"] = len(reviews) == 120 and all(row["review_status"] == "pending" and not row["reviewer"] for row in reviews)
-    # 保护之前的成绩和用户实现。
+    # 保持已有评测结果和项目源码不变。
     protected = json.loads((root / "results/ct_eval_v3_input_receipt.json").read_text())["protected_sha256"]
     # 检查本轮记录的23份受保护文件。
     checks["historical_results_and_learner_code_unchanged"] = all(sha256(root / name) == digest for name, digest in protected.items())

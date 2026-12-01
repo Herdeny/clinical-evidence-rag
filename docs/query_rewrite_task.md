@@ -1,5 +1,11 @@
 # 单题查询改写：保留原问题，生成检索表达
 
+**2026-12-02完整实测：缺口查询已接入有限补查图。** 公开开发500题对照只有24901580触发1次定向查询、第二轮融合引入13条新最终证据，仍被评估为不足而预算停止，未生成答案。该题初查已含原参考论文；查询围绕正式指南条文，与PubMedQA研究结论问答目标存在口径差异。普通RAG78.0%、图77.4%，不能把新增证据或改写成功当作回答收益。完整结果、成本、双向变化及后续边界见[500题记录](benchmark_scope.md#bounded-evidence-retrieval-dev-500)，同条件原件保留，MIRAGE未用。下方“尚未实现／待接线”等为历史记录，当前下一任务为明确评估目标，不为增加补查数而强制改写。
+
+**2026-12-01最新验收：缺口查询接线通过7项本地检查。** 用户已修正默认变量初始化和定向系统说明；默认None／显式None保留原普通要求及协议，human原文保持，system只有缩进空白变化，不为格式要求返工。缺口模式原问题／JSON完整传入，两消息一次invoke、输入及用量保持；changed=False可用，空结果／解析失败保留已知用量，API及编程异常原样单次传播，非法缺口调用前拒绝。旧schema、共享解析及批量函数AST保持，报告results/query_rewrite_gap_validation_01.json。旧失败／准备记录保留，真实API／模型／.env读取0；仅证明接口，未证明模型语言遵循率或检索收益。检索图状态及检索节点随后已通过9项本地检查，当前在同文件继续证据评估节点；完整功能结束才集中提交，下段占位说明为历史准备状态。
+
+**2026-12-01当前增量任务：在同一rewrite_query加入证据缺口模式，尚未实现。** 普通改写及历史324题结果保持；新参数missing_evidence=None为默认旧路径，非空字符串列表来自当前充分性评估的review.missing_evidence，路由retrieve时才使用。助手已准备签名／格式／json导入及缺口分支占位，用户写条件提示词与统一消息接线。默认system文本及human="{query}"保持，新模式围绕具体缺口生成一条查询、语言按原问题、未知事实保持未知；缺口只作待查目标，不是证据结论。query与original_query保持原问题，缺口独立序列化到missing_evidence_text并填入同名模板键。沿用RewriteResult、一次结构化invoke、原解析／用量／返回字段，不新建函数、脚本、schema或内部检索。返回相同查询仍可changed=False，后续图据重复停止。choose_evidence_action已通过10个纯路由边界，报告results/evidence_action_route_validation_01.json；新查询模式、补查图及真实效果仍待实现，无新API，完整阶段结束才集中提交。
+
 ## 当前进度：用户324题三方法02已完成并只读核验
 
 2026-11-26，用户已亲自完成BM25／Qwen Dense／Qwen RRF各original与rewritten324题。助手只读独立复算1944条指标，核对24份原始输出／37份准备材料、原qrels、配置、缓存、日志与命令；648组RRF另行融合匹配，状态passed。保存results/nfcorpus_query_rewrite_retrieval_dev_324_02_validation.json、_comparison.json，原件及准备回执不改。新检索未新增任何DeepSeek请求，助手本轮未运行模型／API／GPU。

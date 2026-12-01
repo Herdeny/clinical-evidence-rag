@@ -83,32 +83,93 @@ def _save_streamed_results(records, *, summarize_fn, config, run_name, result_di
         raise  # 向调用者原样抛出异常，不删除已付费得到的响应。
 
 
-def save_qa_results(records, *, score_fn, config, run_name, result_dir):  # 保留原QA保存接口和评分口径。
-    from statistics import mean, median  # 汇总原QA阶段的实际耗时。
+def save_qa_results(records, *, score_fn, config, run_name, result_dir):  # 保存问答结果及证据流程的逐次调用成本。
+    from collections import Counter  # 汇总证据流程的最终动作和停止原因。
+    from math import isfinite  # 拒绝无法解释的耗时数值。
+    from numbers import Real  # 耗时接受实数，不接受布尔值。
+    from statistics import mean, median  # 分别汇总每种测量范围的耗时。
     if not callable(score_fn):  # 原QA仍要求调用者提供评分函数。
         raise TypeError("score_fn must be callable")  # 在消费生成器前拒绝类型错误。
     def summarize(saved):  # 只为已经写入的QA记录生成摘要。
-        eval_df, metrics = score_fn(saved)  # 生成结束后复用用户评分，不在保存层计算另一套正确性。
+        eval_df, metrics = score_fn(saved)  # 生成结束后使用传入的评分回调汇总结果。
         token_fields = ("input_tokens", "output_tokens", "total_tokens")  # 沿用原有用量汇总口径。
-        known_usage = []  # 完整已知用量才参与总数求和。
-        for record in saved:  # 成功与失败记录都检查，不删除失败题的已知用量。
-            usage = record["result"].get("usage_metadata")  # 原始SDK元数据保留在逐题文件中。
-            if isinstance(usage, dict) and all(type(usage.get(key)) is int and usage[key] >= 0 for key in token_fields):  # 排除未知或不完整用量。
-                known_usage.append(usage)  # 解析失败但用量完整的记录也计入。
-        generation = {  # 统计生成状态和实际可见成本。
-            "query_count": len(saved),  # 已保存的完整题数。
-            "ok_count": sum(record["result"]["status"] == "ok" for record in saved),  # 格式通过数，不等于答对数。
-            "error_count": sum(record["result"]["status"] == "error" for record in saved),  # 失败题仍计入总数。
-            "usage_known_count": len(known_usage),  # 完整已知用量的记录数。
-            "usage_unknown_count": len(saved) - len(known_usage),  # 未知用量不解释为零成本。
-            "known_token_totals": {key: sum(usage[key] for usage in known_usage) if known_usage else None for key in token_fields},  # 全未知时保留None。
-            "usage_scope": "Complete usage records only; includes errors with known usage; excludes unknown or partial usage.",  # 与已有改写及证据评估口径一致。
-        }  # 不估算价格或服务器侧未返回的用量。
-        latency = {}  # 两个阶段分别汇总，不能互相替换。
-        for field in ("retrieve_latency_ms", "qa_latency_ms"):  # 对应用户迭代器的原字段名。
-            values = [float(record[field]) for record in saved if record.get(field) is not None]  # 跳过未执行的检索阶段。
-            latency[field] = {"count": len(values), "mean": mean(values) if values else None, "median": median(values) if values else None}  # 全未执行时不伪造零耗时。
+        stage_results = {"answer": [], "evidence_review": [], "query_rewrite": []}  # 只收集实际发生的模型调用，不重复计入终态副本。
+        measured = {field: [] for field in ("retrieve_latency_ms", "qa_latency_ms", "evidence_latency_ms", "review_latency_ms", "rewrite_elapsed_ms")}  # 分开整题、整图和单次调用。
+        graph_states = []  # 普通RAG没有证据图状态。
+        for record in saved:  # 未作答题和失败题同样保留轨迹与已经发生的成本。
+            result = record["result"]  # 最终问答结果可能来自模型，也可能表示未进入问答阶段。
+            if type(result) is not dict: raise TypeError("QA result must be a dictionary")  # 不把未解析文本当作结果。
+            if result["status"] not in ("ok", "error", "unanswered"): raise ValueError("invalid QA result status")  # 未作答与技术错误分开记录。
+            state = record.get("evidence_state")  # 没有该字段时沿用原单次问答记录。
+            if state is not None:
+                if type(state) is not dict: raise TypeError("evidence_state must be a dictionary")  # 完整图状态使用字典。
+                graph_states.append(state)  # 后续仅汇总实际启用图的题目。
+                for history_field, result_field, stage, elapsed_field in (
+                    ("review_history", "review_result", "evidence_review", "review_latency_ms"),
+                    ("rewrite_history", "rewrite_result", "query_rewrite", "rewrite_elapsed_ms"),
+                ):  # 评估和查询生成各自使用对应历史，不读取最新结果副本。
+                    history = state[history_field]  # 每条历史代表一次实际模型调用。
+                    if type(history) is not list: raise TypeError(f"{history_field} must be a list")  # 不把其他容器误计为多次调用。
+                    for item in history:
+                        stage_results[stage].append(item[result_field])  # 失败调用也计入次数和已知用量。
+                        measured[elapsed_field].append(item[elapsed_field])  # 使用该次调用原有计时。
+            if record.get("qa_latency_ms") is not None or (state is None and result["status"] != "unanswered"):  # 图未作答时没有QA调用；旧记录默认每题调用一次QA。
+                stage_results["answer"].append(result)  # 不把图失败的派生结果当作额外模型调用。
+            for field in ("retrieve_latency_ms", "qa_latency_ms", "evidence_latency_ms"):
+                if record.get(field) is not None:
+                    measured[field].append(record[field])  # 未执行阶段不伪造零耗时。
+
+        call_results = [result for results in stage_results.values() for result in results]  # 汇总全部真实模型调用。
+        call_summaries = {}  # 总体和各阶段使用同一套用量口径。
+        for stage, results in (("all", call_results), *stage_results.items()):
+            known_usage = []  # 不完整用量仍归为未知。
+            for result in results:
+                if type(result) is not dict: raise TypeError("model call result must be a dictionary")  # 每次调用保留完整结果包。
+                if result["status"] not in ("ok", "error"): raise ValueError("invalid model call status")  # unanswered不是一次模型调用的返回状态。
+                usage = result.get("usage_metadata")  # 解析失败也可能具有完整的已知用量。
+                if isinstance(usage, dict) and all(type(usage.get(key)) is int and usage[key] >= 0 for key in token_fields):
+                    known_usage.append(usage)  # 已知成功与失败用量都计入总数。
+            call_summaries[stage] = {
+                "call_count": len(results),  # 实际模型调用次数。
+                "ok_count": sum(result["status"] == "ok" for result in results),  # 返回格式及校验通过数，不等于题目答对数。
+                "error_count": sum(result["status"] == "error" for result in results),  # 包括已发生的失败调用。
+                "usage_known_count": len(known_usage),  # 完整已知用量的调用数。
+                "usage_unknown_count": len(results) - len(known_usage),  # 未知用量不解释为零成本。
+                "known_token_totals": {key: sum(usage[key] for usage in known_usage) if known_usage or not results else None for key in token_fields},  # 零调用为零；有调用但全未知时为None。
+            }
+        generation = {
+            "query_count": len(saved),  # 全部已保存题目，包括未作答题。
+            **call_summaries.pop("all"),  # 总成本覆盖评估、改写和最终问答。
+            "answer_generation_call_count": len(stage_results["answer"]),  # 实际进入最终问答的次数。
+            "evidence_review_call_count": len(stage_results["evidence_review"]),  # 所有证据评估调用。
+            "query_rewrite_call_count": len(stage_results["query_rewrite"]),  # 所有定向查询生成调用。
+            "by_stage": call_summaries,  # 各阶段独立列出调用状态与token统计。
+            "count_scope": "query_count counts saved questions; call_count, ok_count and error_count count actual model calls.",
+            "usage_scope": "Actual answer calls and all evidence-review/query-rewrite history entries; includes known failed-call usage; excludes terminal-result copies and unknown or partial usage.",
+        }
+        scopes = {
+            "retrieve_latency_ms": "sum of retrieval calls per question; excludes evidence review, query rewriting and answer generation",
+            "qa_latency_ms": "per final answer-generation call; excludes the evidence graph",
+            "evidence_latency_ms": "graph.invoke wall time per question; includes retrieval, evidence review, query rewriting and graph overhead",
+            "review_latency_ms": "per evidence-review model call",
+            "rewrite_elapsed_ms": "per query-rewrite model call",
+        }
+        latency = {}  # 不把整图耗时与内部阶段耗时相加。
+        for field, values in measured.items():
+            for value in values:
+                if isinstance(value, bool) or not isinstance(value, Real): raise TypeError(f"{field} must contain real numbers")  # 时间不是字符串或布尔值。
+                if not isfinite(value) or value < 0: raise ValueError(f"{field} must contain finite nonnegative values")  # 拒绝负数或无穷值。
+            values = [float(value) for value in values]  # JSON摘要使用普通浮点数。
+            latency[field] = {"count": len(values), "mean": mean(values) if values else None, "median": median(values) if values else None, "scope": scopes[field]}
         summary = {"metrics": metrics, "generation": generation, "latency": latency, "per_query": eval_df.to_dict(orient="records")}  # 评分表保存在摘要中，不覆盖原始输出。
+        if graph_states:
+            summary["evidence_retrieval"] = {
+                "query_count": len(graph_states),  # 实际使用证据图的题目数。
+                "retrieval_call_count": sum(len(state["retrieval_history"]) for state in graph_states),  # 包含初次检索。
+                "followup_question_count": sum(len(state["retrieval_history"]) > 1 for state in graph_states),  # 实际执行过补查的题目数。
+                "final_actions": dict(Counter(state["action"] for state in graph_states)),  # 模型判断及程序路由的最终动作分布。
+                "stop_reasons": dict(Counter(state["stop_reason"] for state in graph_states if state["stop_reason"] is not None)),  # 逐类保留停止原因。
+            }
         return summary  # 将原QA摘要交给共同保存流程。
     return _save_streamed_results(records, summarize_fn=summarize, config=config, run_name=run_name, result_dir=result_dir)  # 复用逐题写入与运行状态管理。
 
@@ -195,7 +256,7 @@ def save_answer_revision_results(records, *, score_fn, config, run_name, result_
         if not saved: raise ValueError("revision records are empty")  # 零题不能生成有效评测摘要。
         originals, generation_results, review_results, query_ids = [], [], [], []  # 分开历史原答案、新生成和新审查。
         elapsed_values = {"revision_latency_ms": [], "qa_latency_ms": [], "review_latency_ms": []}  # 三种耗时各自保留测量范围。
-        for record in saved:  # 验证已经保存的输出结构，不改变用户选择结果。
+        for record in saved:  # 验证已保存的输出结构，保留原答案选择结果。
             if type(record) is not dict: raise TypeError("revision record must be a dictionary")  # 每题输出使用字典。
             query_id = record["query_id"]  # 题号只用于评分和关联，不送入模型。
             if type(query_id) is not str: raise TypeError("query_id must be a string")  # 保留原题号类型。
@@ -335,7 +396,7 @@ def _validate_method_metadata(config, method):
                 raise ValueError(f"config.rrf.{name} 必须为正整数")
 
 
-# 定义 save_retrieval_results：验证用户已算好的逐题结果，保存原始结果和带输入指纹的摘要。
+# 验证逐题检索结果，并保存原始记录及带输入指纹的摘要。
 def save_retrieval_results(result_df, config, *, run_name=None, result_dir="results"):
     # 下面的文档字符串说明本模块、类或函数的用途和适用边界。
     """Export an existing result table and actual configuration.
@@ -474,7 +535,7 @@ def save_retrieval_results(result_df, config, *, run_name=None, result_dir="resu
         "evidence_count": evidence_count, "case_count": len(exported), "split": "dev",
         # 写入字段 input_sha256（用于复现实验的输入文件指纹）。
         "input_sha256": {str(path): _sha256_file(path) for path in (evidence_path, cases_path)},
-        # 写入字段 metrics（用户或验证器计算的指标汇总）。
+        # 保存传入的指标汇总。
         "metrics": exported[metrics].mean().to_dict(),
         # 按核心字段名汇总检索阶段耗时，评估阶段仍保留独立字段。
         "retrieve_latency_ms": {"mean": float(exported["retrieve_latency_ms"].mean()), "median": float(exported["retrieve_latency_ms"].median()),
@@ -575,7 +636,7 @@ def save_beir_results(result_df, run, *, config, run_name, result_dir):
     if not isinstance(config["dataset_name"], str) or not config["dataset_name"].strip():
         # 拒绝没有身份的结果。
         raise ValueError("dataset_name应为非空字符串")
-    # 使用与用户评测函数一致的K集合。
+    # 使用与检索评测函数一致的截断位置。
     ks = config["ks"]
     # 避免空、重复、布尔值或非正整数K。
     if not ks or any(type(k) is not int or k <= 0 for k in ks) or len(ks) != len(set(ks)):

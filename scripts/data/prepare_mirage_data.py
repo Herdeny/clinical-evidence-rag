@@ -22,7 +22,7 @@ from collections import Counter
 
 # 导入公开来源的 HTTP 下载客户端。
 import requests
-# 显示用户终端中的单文件下载字节进度。
+# 显示单个文件的下载字节进度。
 from tqdm.auto import tqdm
 
 
@@ -333,7 +333,7 @@ def prepare_pubmedqa_development(root=ROOT, *, verify_only=False):
         raise FileNotFoundError(manifest_path)
     # 不完整或手工创建的同名目录不能被覆盖。
     if folder.exists():
-        # 留给用户检查原件，不自行清空目录。
+        # 保留已有原件，避免自动清空目录。
         raise FileExistsError(folder)
     # 固定原作者的公开仓库及提交号。
     base_url = f"https://raw.githubusercontent.com/pubmedqa/pubmedqa/{PUBMEDQA_REVISION}"
@@ -341,7 +341,7 @@ def prepare_pubmedqa_development(root=ROOT, *, verify_only=False):
     payloads = {}
     # 五个文件包括数据、测试ID、声明、README和原始划分代码。
     for name in PUBMEDQA_FILES:
-        # 用户终端能看到当前文件和随后字节进度。
+        # 在终端显示当前文件及下载字节进度。
         print(f"下载官方来源：{name}", flush=True)
         # 沿用流式下载、超时和大小限制。
         payloads[name] = fetch(f"{base_url}/{name}", progress=True)

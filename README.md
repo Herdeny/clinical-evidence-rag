@@ -21,7 +21,7 @@
 
 ---
 
-> **当前阶段 · 2026-12-01**：已完成23,898,701条MedRAG/PubMed公开片段的Lucene索引与QA接入。PubMedQA独立公开开发池500题对照：同模型配置下，闭卷Accuracy 61.0%／Macro-F1 0.4708，BM25 RAG为76.8%／0.6165（含1次超时计错），99题由错变对、20题由对变错；已知总token约增加至23.35倍。NFCorpus检索、重排与改写对照已完成；LangGraph审查图同轮首审490／499可用，有限修正后492／499，额外token增加1.88%，这是审查输出可用性。同一500题的14条触发样例中，带反馈修订Accuracy为76.8%，无反馈重答为76.6%，均未超过原RAG；完整轨迹与负结果保留，修订继续可选。检索补查、报告OCR、服务化及MIRAGE最终对标仍待完成。
+> **当前阶段 · 2026-12-02**：已完成23,898,701条MedRAG/PubMed的Lucene索引，以及LangGraph“检索→证据评估→定向补查／澄清／停止→作答”链路。相同中文指令的PubMedQA开发500题对照：普通RAG Accuracy 78.0%／Macro-F1 0.6213，有限补查77.4%／0.6200；只1题补查，最终证据仍不足，已知tokens约2.03倍、整进程耗时约2.97倍。本轮无净收益，原始轨迹与任务口径诊断保留，普通RAG继续默认。NFCorpus检索／重排／改写及答案审查／修订对照已完成；研究问答评估目标、用药与跨来源任务、报告OCR、服务化和MIRAGE最终对标继续推进。
 
 <a id="overview"></a>
 
@@ -35,7 +35,7 @@
 |:---|:---|:---|
 | **CT 报告与指南匹配** | 筛查／偶发场景、适用条件、必要澄清和证据位置 | 已有来源快照与原型联调；公开专项benchmark待选，自建题已退出评测 |
 | **用药证据核对** | 正确产品、说明书章节、特殊人群与合并用药条件 | 历史说明书解析原型已验证；当前公开数据与专项评测待选 |
-| **三类来源共同查证** | 区分指南推荐、产品说明和论文研究发现 | 历史多源解析原型保留；当前公开PubMed快照已实收，跨来源任务与补查待完成 |
+| **三类来源共同查证** | 区分指南推荐、产品说明和论文研究发现 | 历史多源解析原型保留；当前公开PubMed单库有限补查已实测，跨来源任务与补查待完成 |
 | **报告多模态输入** | PDF／扫描件／截图的字段、数字、单位、否定词与原文位置 | 已有来源文档 HTML／电子 PDF 解析；报告 OCR 与配对评测待完成 |
 
 <a id="features"></a>
@@ -48,7 +48,8 @@
 | **可比较的检索策略** | 自行实现 Dense 相似度与 Top-K、BM25 检索封装、RRF 融合 | [Dense](retrieve_core.py) · [BM25](retrieve_bm25.py) · [RRF](retrieve_rrf.py) |
 | **固定候选重排** | 在相同 Dense Top-100 上比较 Qwen3 4B／8B 与 BGE，保留原排名和候选身份 | [重排核心](rerank_core.py) · [候选加载](frozen_candidates_io.py) |
 | **可选查询改写** | LangChain＋DeepSeek 结构化输出；BM25、Dense、RRF 共用原问题／改写对照入口 | [改写核心](query_rewrite.py) · [统一评测入口](run_benchmark_eval.py) |
-| **单轮证据评估** | 结构化记录病例与证据缺口；18 项假响应检查及 3 题真实联调完成，语义错误继续保留与诊断 | [评估核心](evidence_review.py) · [联调记录](docs/medical_v3_bm25_baseline.md) |
+| **证据充分性评估** | 区分病例条件与来源缺口；公开500题501次评估，任务范围误解与超时保留，不把充分判断当正确率 | [评估核心](evidence_review.py) · [完整开发对照](docs/benchmark_scope.md#bounded-evidence-retrieval-dev-500) |
+| **有限检索补查** | LangGraph最多2轮检索、缺口查询、原始排名融合及明确停止；500题无准确率收益，默认关闭 | [检索图与节点](evidence_review.py) · [QA入口](run_benchmark_eval.py) |
 | **回答后证据审查** | 完整02轮455/499可用；同499份返回按可回映格式规则离线重校验490/499，9条仍拒绝；模型医学判断尚未经独立人工复核 | [审查核心](evidence_review.py) · [复盘记录](docs/benchmark_scope.md#pubmedqa-bm25-rag-dev) |
 | **受控审查图** | 500条原回答同轮验收：9题各修正一次，挽回2条；最终492／499审查可用，保留7失败及完整成本 | [图构建与节点](evidence_review.py) |
 | **有限答案修订** | 同500题14触发，带反馈76.8%／无反馈76.6%，均无净收益；保留原／候选／最终结果、引用及新增成本 | [修订图与迭代器](evidence_review.py) · [配对对照](docs/benchmark_scope.md#answer-revision-no-feedback-dev-500) |
@@ -82,20 +83,39 @@ flowchart TD
     E --> O["逐题结果＋指标＋配置与来源记录"]
 ```
 
-**后续业务链路**：报告解析 → 证据检索 → 充分性与适用条件评估 → 必要追问／有限补查 → 回答生成 → 逐条结论与引用支持核验。已实现LangGraph回答后审查子图，以条件边控制校验失败候选的有限修正并保留逐轮历史，500条原回答同轮对照中9题修正挽回2条，失败轮与修正轮成本均记录。答案修订已接通重新作答、候选复审、最终选择及原CLI，并完成同500题对照：4改善／4退步、Accuracy无净收益；报告解析、追问、检索补查及语义门控改进继续推进。
+**当前医学QA链路**：普通RAG直接检索后作答；可选证据图先评估，必要时按缺口再查一次、融合原始排名并重新评估，只有generate才调用QA，clarify／stop及技术错误均保存轨迹。每题总预算包含初查，重复查询、无新增证据或预算耗尽明确停止，保留原始排名、实际查询与各阶段调用成本。500题实测仅1题补查且未生成答案，已作答495题与普通RAG证据输入相同，未获得质量收益。报告解析、交互式追问、跨来源工具和服务化仍待完成。
+
+```mermaid
+flowchart TD
+    Q2["医学问题"] --> L["BM25初查：Top-32"]
+    L --> G{"启用证据图？"}
+    G -->|关闭| A["原问题＋选项＋最终证据作答"]
+    G -->|开启| V2["评估当前证据与缺口"]
+    V2 -->|充分| A
+    V2 -->|缺病例事实| U["记录需澄清／停止原因"]
+    V2 -->|缺证据且有预算| W2["生成缺口查询"]
+    W2 --> S2["补查并融合各轮原始排名"]
+    S2 -->|有新证据| V2
+    S2 -->|无新增或失败| U
+    V2 -->|预算耗尽或失败| U
+    A --> O2["逐题结果、评分、完整历史及成本"]
+    U --> O2
+```
+
+回答后的审查与答案修订是独立可选流程，本轮未与检索图叠加。此前14条触发题的带反馈／无反馈修订均未超过原RAG，相关负结果继续保留。
 
 | 层次 | 当前使用 | 计划接入 |
 |:---|:---|:---|
 | 数据解析 | requests、BeautifulSoup、pypdf、XML 解析、JSONL | 报告 OCR／视觉模型，工具经样本对比后确定 |
-| 检索与排序 | NumPy、rank-bm25、Pyserini／Lucene完整PubMed索引及首分片查询验证；LangChain HuggingFaceEmbeddings 接入 BGE／Qwen3 | 完整PubMed RAG实测；Qdrant 索引与来源、地区、场景等元数据过滤 |
-| LLM | LangChain、DeepSeek、Pydantic 结构化输出 | LangGraph 证据评估、追问、定向补查与停止 |
+| 检索与排序 | NumPy、rank-bm25、Pyserini／Lucene完整PubMed索引及500题QA对照；LangChain HuggingFaceEmbeddings 接入 BGE／Qwen3 | Qdrant 索引与来源、地区、场景等元数据过滤 |
+| LLM 与流程 | LangChain、DeepSeek、Pydantic；LangGraph 证据评估、有限补查、答案审查与修订 | 文献问答评估目标校正、交互式追问与跨来源工具 |
 | 运行与交付 | Python CLI、文件缓存、逐题 JSONL／JSON 记录 | FastAPI、SQLite 评测记录、Docker 单实例 |
 
 <a id="quickstart"></a>
 
 ## 🚀 快速开始
 
-当前交付入口是 **CLI 检索评测**。以下命令用于已配置依赖的 Python 3.12 开发环境；本地已验证的环境名为 `all-in-rag`。主要依赖包括 pandas、NumPy、rank-bm25、pytrec-eval、PyTorch、Sentence Transformers、langchain-huggingface、langchain-deepseek 和 tqdm。完整依赖锁定与开箱部署属于后续交付项。
+当前交付入口是 **CLI 检索与医学QA评测**。以下命令用于已配置依赖的 Python 3.12 开发环境；本地已验证的环境名为 `all-in-rag`。主要依赖包括 pandas、NumPy、rank-bm25、pytrec-eval、PyTorch、Sentence Transformers、langchain-huggingface、langchain-deepseek 和 tqdm。完整依赖锁定与开箱部署属于后续交付项。
 
 ### 1. 获取代码与准备数据
 
@@ -139,6 +159,25 @@ Dense 与 RRF 需要先准备配置中固定版本的模型快照。当前 Qwen3
 | 比较原问题和保存的改写 | 追加 `--rewrite-results <已保存的改写JSONL路径>`；同一入口输出两组结果 |
 
 改写对照复用保存记录，不会在检索过程中重新请求 API。生成改写记录的入口是 [run_query_rewrite_batch.py](run_query_rewrite_batch.py)，需要可用的 DeepSeek 配置与凭证。固定候选重排使用 [run_reranking_eval.py](run_reranking_eval.py)，完整准备与运行步骤见[重排说明](docs/reranking_runtime_task.md)。
+
+### 4. 公开医学QA与可选有限补查
+
+先按[公开数据说明](docs/benchmark_scope.md#2026-11-27检索语料也只采用公开发布的数据集)准备PubMedQA独立开发池、完整PubMed索引及索引旁清单，并在项目`.env`配置`DEEPSEEK_API_KEY`；克隆代码不会自动下载完整语料或索引。以下先运行三题普通RAG联调：
+
+```bash
+# OpenAI占位值只处理Pyserini导入时未使用的客户端；DeepSeek仍读取自己的密钥。
+OPENAI_API_KEY="${OPENAI_API_KEY:-unused-by-local-bm25}" \
+HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 JAVA_TOOL_OPTIONS="-Xms512m -Xmx4g" \
+  bash scripts/project_env.sh python -u run_benchmark_eval.py \
+  --config configs \
+  --benchmark data/external/pubmedqa_development/prepared/benchmark.json \
+  --model-name deepseek_flash \
+  --mode rag --task pubmedqa --limit 3 \
+  --method bm25 --index cache/indexes/medrag_pubmed/lucene_full_01 --k 32 \
+  --run-name pubmedqa_bm25_lucene_rag_dev_readme_01
+```
+
+启用有限补查时追加`--agentic-retrieval --max-retrieval-rounds 2`并更换运行名；预算包含初查。完整开发比较去掉`--limit 3`，两组保持同问题／模型／索引／k。每轮仍保存逐题结果、汇总及运行配置三份JSON文件；图记录额外包含各轮原始排名、缺口、查询及停止原因。未作答与技术错误均保留在全部题目分母，不以maybe代替未作答。三题只用于联调，效果结论来自完整开发对照。
 
 CT 任务使用原 [run_retrieval_eval.py](run_retrieval_eval.py)，已增量支持 `--review`、`--config`、`--profile` 与 `--result-dir`。开启后逐题评估检索证据，分别保存检索／评估耗时、失败记录及已知用量；关闭时运行纯检索。已完成 3 题真实联调，结构化返回成功，仍观察到过度追问和适用条件判断问题；业务效果尚未通过验证。
 
@@ -191,6 +230,8 @@ Qwen3 8B 重排相对原 Dense 的 nDCG@10 提升 **6.22%（相对值）**；4B 
 
 ### PubMedQA 公开开发集：闭卷与 BM25 RAG
 
+以下为中文化前的历史对照；不与随后中文指令运行混合计算单项改进收益。
+
 使用原作者独立专家CV池全部500题、相同DeepSeek Flash配置及生成／评分核心；RAG检索固定MedRAG/PubMed快照，Lucene BM25（k1=0.9、b=0.4）、Top-32。成功响应的服务端指纹一致；失败保留在500题分母。
 
 | 方法 | Accuracy | Macro-F1 | 正确／总题数 | 失败 | 已知总tokens | 整进程时间 |
@@ -211,6 +252,19 @@ Qwen3 8B 重排相对原 Dense 的 nDCG@10 提升 **6.22%（相对值）**；4B 
 | 无反馈重答 | 76.6% | 0.615111 | 0／1 | 29／426590 |
 
 无反馈原始候选13／14未改选，唯一改选与公开标签不符却通过supported审查；另1题两次原句定位失败后保留原结果，失败轮成本照计。带反馈12候选采用、无反馈5采用，均不能将采用率当作正确率。每条件仅一次真实运行，两组只相差1题，不能声称反馈有稳定提分效果；修订继续保留为可选实验。[全部14题、引用诊断与成本账本](docs/benchmark_scope.md#answer-revision-no-feedback-dev-500)保留负结果和边界。新增成本复用此前7476897 tokens的初审，不能冒充从原RAG起的全部新增成本；原英文生成与中文修订也非单因素对照。
+
+### PubMedQA：相同中文指令下的有限检索补查
+
+两组均为全部500道独立公开开发题、DeepSeek Flash、同一完整Lucene索引和Top-32。图总检索预算2含初查、RRF60，默认不启用；未作答及接口错误均留在500题分母。
+
+| 方法 | Accuracy | Macro-F1 | 正确／总题数 | QA／评估／改写调用 | 已知总tokens | 整进程时间 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 普通RAG | **78.0%** | **0.621302** | **390／500** | 500／0／0 | 6,943,971 | 12分48.37秒 |
+| 有限补查图 | 77.4% | 0.620050 | 387／500 | 495／501／1 | 14,082,523 | 38分00.68秒 |
+
+本轮3题错→对、6题对→错，无准确率收益；图产生3次需澄清、1次预算耗尽未作答及1次评估超时（用量未知）。只有1题真实补查，融合引入13条新证据后仍未作答。其余495道已作答题与普通RAG的证据输入相同，7道换选项属于匹配输入下重复生成变化，不能算补查收益。已知tokens约2.03倍，包含失败的已知用量，未知部分不补零。
+
+逐题发现研究结论问答被要求补个体病例事实或正式指南条文；这属于任务口径问题，不能由拒答数声称更安全。下一步先明确评估目标，保持文献研究结论与正式指南推荐的区别，不靠增加轮数制造补查。[完整配置、双向变化、13条原文核对与成本记录](docs/benchmark_scope.md#bounded-evidence-retrieval-dev-500)保留本轮负结果，未进行MIRAGE最终测试。
 
 ### 历史CT原型记录
 
@@ -239,7 +293,7 @@ Qwen3 8B 重排相对原 Dense 的 nDCG@10 提升 **6.22%（相对值）**；4B 
 
 资料来源为美国国家医学图书馆（NLM）的PubMed，经MedRAG作者整理为固定PubMed23系列快照，不表示NLM对本项目背书。已完整实收[作者提交33da359](https://huggingface.co/datasets/MedRAG/pubmed/commit/33da3593d5756bc04c8909f170003c0b14197957)的1,166个原分片，共70,007,692,549字节（65.20 GiB），逐文件大小和SHA-256均符合固定清单，包含作者原有的一个空分片。下载与校验进程耗时49:08.29、峰值RSS约1.85 GiB、退出0。完整索引实际文档数已核实为23,898,701，与发布方声明一致；这不等于对原始JSON的全部ID做过唯一性复核。[数据配置](configs/corpus_profiles.json)只保存原文件身份，不包含正文。
 
-大库BM25采用Pyserini1.3.0／Lucene，直接索引作者id／contents并以storeRaw保留原记录；原有314个包版本保持一致。用户完整建库实际入库23,898,701条，不可索引／空文档／跳过／错误均0；8个建库线程、Java最大堆16 GiB、4096 MiB缓冲，建库进程6:33.94、峰值RSS10.40 GiB、退出0。Lucene原文件合计30,722,707,723字节（28.61 GiB）。助手只读核对索引文档数，并检查全部1,165个非空分片的首末共2,330条完整原记录回读一致，记录原索引文件指纹；不是全库逐条回读或质量评测。索引加载及五字段检索适配器此前已通过首分片真实查询，原QA入口支持--index，19项本地替身检查及3题真实链路联调已通过；三题各32条命中，全部96条完整正文和来源定位与原分片一致，引用ID归属检查通过，未评估医学主张支持率。真实联调记录36,620 tokens、完整CLI进程8.19秒，仅验证工程链路。完整500题开发对照现已完成，BM25 RAG为76.8%／Macro-F1 0.616550（含1次超时计错），下一步分析证据利用及退步案例。[容量及接入记录](docs/benchmark_scope.md#pubmed固定快照容量与当前下载任务)保留实测范围和后续任务。
+大库BM25采用Pyserini1.3.0／Lucene，直接索引作者id／contents并以storeRaw保留原记录；原有314个包版本保持一致。用户完整建库实际入库23,898,701条，不可索引／空文档／跳过／错误均0；8个建库线程、Java最大堆16 GiB、4096 MiB缓冲，建库进程6:33.94、峰值RSS10.40 GiB、退出0。Lucene原文件合计30,722,707,723字节（28.61 GiB）。助手只读核对索引文档数，并检查全部1,165个非空分片的首末共2,330条完整原记录回读一致，记录原索引文件指纹；不是全库逐条回读或质量评测。索引加载及五字段检索适配器此前已通过首分片真实查询，原QA入口支持--index，19项本地替身检查及3题真实链路联调已通过；三题各32条命中，全部96条完整正文和来源定位与原分片一致，引用ID归属检查通过，未评估医学主张支持率。真实联调记录36,620 tokens、完整CLI进程8.19秒，仅验证工程链路。历史英文指令500题BM25 RAG为76.8%／Macro-F1 0.616550（含1次超时计错）；当前中文指令下普通RAG78.0%、有限补查77.4%，完整对照与退步诊断已记录。[容量及接入记录](docs/benchmark_scope.md#pubmed固定快照容量与当前下载任务)保留实测范围和后续任务。
 
 ### 公开评测基准
 
@@ -247,7 +301,7 @@ Qwen3 8B 重排相对原 Dense 的 nDCG@10 提升 **6.22%（相对值）**；4B 
 |:---|:---|:---|
 | NFCorpus | 3,633 文档；324 dev 查询 | 已完成检索、重排与改写对照；官方 test 未运行 |
 | MIRAGE | 7,663 道公开医学问答题 | 快照、五上游公开声明及全量／单任务读取已核验；完整问答链路和全量模型对标待完成 |
-| PubMedQA 官方专家 CV 池 | 500 道题；yes／no／maybe | 已核对与 MIRAGE 的 ID／规范化题干及记录中参考 PMID 不重叠；闭卷61.0%与BM25 RAG 76.8%开发对照已实测，RAG含1次超时计错 |
+| PubMedQA 官方专家 CV 池 | 500 道题；yes／no／maybe | 已核对与 MIRAGE 的 ID／规范化题干及记录中参考 PMID 不重叠；历史闭卷61.0%／RAG76.8%；当前中文普通RAG78.0%／有限补查77.4%开发对照已实测 |
 
 NFCorpus 使用其配套文档和 qrels；MedRAG/PubMed按固定作者快照准备检索语料，旧v3只保留历史；MIRAGE 保持独立，不把标准答案或给定支持上下文塞入检索。当前来源、使用条件和接入状态见[对标要求](docs/benchmark_scope.md)，旧流程见[历史采集处理](docs/data_acquisition_and_processing.md)。
 
@@ -311,8 +365,8 @@ clinical-evidence-rag/
 | ✅ | 数据与检索基线 | NFCorpus Dense／BM25／RRF、向量缓存；公开PubMed完整磁盘索引与共同接口 |
 | ✅ | 公开QA开发对照 | 独立PubMedQA 500题闭卷与BM25 RAG、逐题变化、失败与token成本记录 |
 | ✅ | 重排与查询改写对照 | NFCorpus 完整 324 dev、固定候选模型比较、三方法改写对照与错误分析 |
-| 🚧 | 证据充分性评估 | 结构检查与历史联调已暴露任务范围错误；匹配标注的公开benchmark待接入 |
-| ⬜ | LangGraph 有限补查 | 根据缺口追问或定向检索，限制预算，保存停止原因 |
+| 🚧 | 证据充分性评估 | 公开500题运行完成，研究问答与临床决策的任务口径需明确；无独立澄清真值 |
+| ✅ | LangGraph 有限补查初版 | 2轮预算、定向检索／融合／停止及完整500题成本对照；本轮无质量收益 |
 | 🚧 | 回答与引用支持核验 | 已完成审查图及答案修订500题对照；修订Accuracy无净收益，语义门控与同条件对照待完善 |
 | ⬜ | 用药与跨来源任务 | 正确产品章节、指南适用条件与论文证据类型共同核对 |
 | ⬜ | 报告多模态对照 | 文本／电子 PDF／扫描件／截图配对，验证字段与下游判断 |
@@ -325,7 +379,7 @@ clinical-evidence-rag/
 
 项目正式评测只采用可核查的公开benchmark，既有合成CT题已退出评测、仅保留历史。尚无临床有效性结论；通用检索排序成绩不能替代医学判断、引用支持率或临床评估。MIRAGE五上游公开声明已逐项核查，范围和归属条件见[基准记录](docs/benchmark_scope.md#mirage五个上游的发布条件与划分)；独立开发池及500题无检索基线已完成，最终7663题全量对照尚未完成。
 
-历史说明书、论文及多源解析原型保留，自建v3语料已退出当前检索路线；用药、跨来源核对仍待采用公开数据验证。电子 PDF 来源解析不表示报告 OCR 已完成。基础 RAG 曾在 Notebook 中联调，完整 Agent 回答链路、Web／API 服务和一键部署仍在路线图中。
+历史说明书、论文及多源解析原型保留，自建v3语料已退出当前检索路线；用药、跨来源核对仍待采用公开数据验证。电子 PDF 来源解析不表示报告 OCR 已完成。基础 RAG 曾在 Notebook 中联调，有限证据检索与回答链路已实测，临床专项、Web／API 服务和一键部署仍在路线图中。
 
 第三方文本按各自来源条件使用。PMC 按既定许可筛选；DailyMed 产品标签与 ACR 等资料的获取、使用和再分发条件分别核查。代码可见、页面可访问和材料可公开分发是不同事项，详见[数据使用条件记录](docs/medical_corpus_v3_research.md)。
 

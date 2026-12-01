@@ -14,7 +14,7 @@ from benchmark_data import load_beir_dataset, load_mirage_dataset
 from benchmark_eval import evaluate_beir_retrieval, evaluate_query_rewrite_retrieval, evaluate_multiple_choice
 from embedding_index import prepare_document_embeddings
 from embedding_adapter import build_embedding_model
-from evidence_review import iter_answer_reviews, iter_answer_revisions  # 原审查与复用旧审查的答案修订分别使用对应迭代器。
+from evidence_review import iter_answer_reviews, iter_answer_revisions, build_evidence_retrieval_graph  # 复用原审查、修订及证据检索图。
 from retrieval_results_io import save_beir_results, save_qa_results, save_answer_review_results, save_answer_revision_results  # 共用已有保存底座，修订成本与评分有单独汇总。
 from retrieve_bm25 import build_bm25, retrieve_bm25, load_lucene_bm25, retrieve_lucene_bm25
 from retrieve_core import retrieve
@@ -212,10 +212,16 @@ def main_qa(config_dir, benchmark_path,
             model_name, 
             mode, task=None, limit=None, run_name=None, retrieve_fn=None, retrieval_config=None, k=32,
             method="bm25", evidence_path=None, cache_dir=None, embedding_model="bge_small",
-            index_path=None):
-    
+            index_path=None, agentic_retrieval=False, max_retrieval_rounds=2):
+    from importlib.metadata import version  # 记录本次实际使用的图框架版本。
+    if type(agentic_retrieval) is not bool: raise TypeError("agentic_retrieval must be a boolean")  # 不将字符串或整数当作开关。
+    if agentic_retrieval:
+        if mode != "rag": raise ValueError("agentic_retrieval requires rag mode")  # 证据图用于检索增强问答。
+        if type(max_retrieval_rounds) is not int: raise TypeError("max_retrieval_rounds must be an integer")  # 预算不接受布尔值。
+        if max_retrieval_rounds < 1: raise ValueError("max_retrieval_rounds must be positive")  # 总预算包含初次检索。
     root = Path(__file__).resolve().parent
-    run_name = run_name if run_name else f"qa_{task or 'all'}_{mode}_{model_name}"
+    run_mode_name = "agentic_rag" if agentic_retrieval else mode  # 默认名称区分普通RAG和证据图流程。
+    run_name = run_name if run_name else f"qa_{task or 'all'}_{run_mode_name}_{model_name}"
     check_output_paths(root / "results", (run_name,))  # 在题目读取及模型／索引构造前检查单组输出。
     
     questions_df, gold_answers = load_mirage_dataset(benchmark_path, task=task)
@@ -298,11 +304,31 @@ def main_qa(config_dir, benchmark_path,
             if not retrieval_config:  # 字典类型正确后，再检查是否为空。
                 raise ValueError("retrieval_config must not be empty")  # 避免缺少检索配置记录。
                 
+        evidence_control = {  # 同一份参数同时供构图及运行记录使用。
+            "enabled": agentic_retrieval,  # 是否启用有限补查。
+            "framework": "langgraph" if agentic_retrieval else None,  # 普通RAG不声明使用图。
+            "framework_version": version("langgraph") if agentic_retrieval else None,  # 固定实际框架版本。
+            "max_retrieval_rounds": max_retrieval_rounds if agentic_retrieval else None,  # 总检索上限，包含初查。
+            "rrf_constant": 60 if agentic_retrieval else None,  # 多轮原始排名的融合参数。
+            "query_input": "question_only" if agentic_retrieval else None,  # 选项和标准答案不进入证据图。
+            "unanswered_policy": "retain_in_denominator_and_score_zero" if agentic_retrieval else None,  # 未作答不伪装成合法选项。
+        }
         llm, llm_config = build_llm(config_dir, model_name, env_path=root / ".env")  # 输入检查后构造整批共用的客户端及公开信息。
+        evidence_graph = None  # 普通RAG不使用证据图，启用后整批复用同一张图。
+        if agentic_retrieval:
+            evidence_graph = build_evidence_retrieval_graph(retrieve_fn=retrieve_fn, llm=llm, rrf_constant=evidence_control["rrf_constant"])
         
-        records = iter_question_answers(questions_df, llm=llm, mode=mode, retrieve_fn=retrieve_fn, k=k)
+        records = iter_question_answers(  # 执行批量问答。
+            questions_df,  # 本批题目。
+            llm=llm,  # 问答模型客户端。
+            mode=mode,  # 问答模式。
+            retrieve_fn=retrieve_fn,  # 普通RAG使用的检索器。
+            k=k,  # 检索条数。
+            evidence_graph=evidence_graph,  # 可选的证据检索图。
+            max_retrieval_rounds=max_retrieval_rounds,  # 每题检索预算。
+        )
         
-        score_fn = partial(evaluate_multiple_choice, questions_df, gold_answers)
+        score_fn = partial(evaluate_multiple_choice, questions_df, gold_answers)  # 固定题目和标准答案，回答记录由保存器稍后传入。
         
         source_files = (  # 保存影响本次生成、评分和落盘行为的源码身份。
             "benchmark_data.py",  # 题目读取与标准答案分离。
@@ -312,6 +338,8 @@ def main_qa(config_dir, benchmark_path,
             "retrieval_results_io.py",  # 流式保存和用量汇总。
             "retrieve_bm25.py"
         )  # 源码均位于项目根目录。
+        if agentic_retrieval:
+            source_files += ("evidence_review.py", "query_rewrite.py", "retrieve_rrf.py")  # 补充影响证据图、定向查询及融合行为的源码身份。
 
         config = {  # 只记录公开配置和实际运行身份。
             "benchmark_path": str(benchmark_path.resolve()),  # 题库文件绝对路径，转字符串供JSON保存。
@@ -325,6 +353,7 @@ def main_qa(config_dir, benchmark_path,
             "mode": mode,  # 本轮为无检索还是RAG。
             "k": k if mode == "rag" else None,  # 无检索模式不记录虚假的检索预算。
             "retrieval_config": retrieval_config if mode == "rag" else None,  # 保存检索器公开配置，不保存检索函数对象。
+            "evidence_retrieval": evidence_control,  # 记录实际启用状态、预算、融合参数和未作答口径。
             "source_sha256": {  # 按文件名保存各模块的内容指纹。
                 filename: hashlib.sha256((root / filename).read_bytes()).hexdigest()  # 计算当前源码文件的SHA-256。
                 for filename in source_files  # 依次处理上面列出的五个模块。
@@ -445,7 +474,7 @@ def main_answer_review(config_dir, answers_path, *, model_name, task=None, limit
         },  # 不放入客户端实例或密钥。
     }  # 随后交给保存函数。
 
-    if reviews_path is not None:  # 助手只准备读取与公开元数据，用户补本分支的核心连接。
+    if reviews_path is not None:  # 复用已有回答和审查结果执行修订评测。
         config.pop("review_control")  # 此分支执行修订图，不把旧单纯审查控制写作本轮实际设置。
         config.update({  # 增量记录两份冻结输入、题库及实际预算。
             "source_review_results_path": str(reviews_path.resolve()),  # 旧审查文件绝对路径。
@@ -456,7 +485,7 @@ def main_answer_review(config_dir, answers_path, *, model_name, task=None, limit
                 "framework": "langgraph",  # 实际执行已经验收的修订图。
                 "framework_version": version("langgraph"),  # 本轮安装版本。
                 "use_feedback": use_feedback,  # 记录实际传给生成节点的开关，与历史feedback共同回查实验条件。
-                "max_revisions": max_revisions,  # 与用户传给迭代器的生成预算一致。
+                "max_revisions": max_revisions,  # 与修订迭代器实际使用的生成预算保持一致。
                 "max_review_attempts": max_attempts,  # 与传给迭代器的每候选审查预算一致。
                 "outer_recursion_limit": 2 * max_revisions + 2,  # 沿用已实测通过的外层图步数公式。
                 "trigger": "usable initial review with answer_reason_consistent == False",  # 不根据标准答案选择触发题。
@@ -464,7 +493,7 @@ def main_answer_review(config_dir, answers_path, *, model_name, task=None, limit
             },  # 原单纯审查分支继续使用原review_control。
         })  # 不更改原回答和旧审查文件。
         score_fn = partial(evaluate_multiple_choice, questions_df, gold_answers)
-        records = iter_answer_revisions(answer_records, review_records, llm=llm, max_revisions=max_revisions, max_review_attempts=max_attempts, use_feedback=use_feedback)  # 将入口开关传入用户完成的批量图流程。
+        records = iter_answer_revisions(answer_records, review_records, llm=llm, max_revisions=max_revisions, max_review_attempts=max_attempts, use_feedback=use_feedback)  # 将反馈配置传入批量修订流程。
         return save_answer_revision_results(records, score_fn=score_fn, config=config, run_name=run_name, result_dir= root / "results")
     
     records = iter_answer_reviews(answer_records, llm=llm, max_attempts=max_attempts)  # 创建图批量生成器，调用预算与记录一致。
@@ -501,9 +530,13 @@ if __name__ == "__main__":
     parser.add_argument("--evidences", type=Path, default=None)  # 指定RAG实际检索的证据文件。
     parser.add_argument("--k", type=int, default=32)  # 指定每题送入生成阶段的检索条数。
     parser.add_argument("--index", type=Path, default=None)
+    parser.add_argument("--agentic-retrieval", action="store_true", default=False, help="在RAG问答中启用证据评估和有限补查")  # 不传时保持原单次检索。
+    parser.add_argument("--max-retrieval-rounds", type=int, default=2, help="证据图允许的总检索轮数，包含初查，默认2")  # 只在启用证据图时使用。
     
                             
     args = parser.parse_args()
+    if args.agentic_retrieval and (args.benchmark is None or args.answer_results is not None or args.mode != "rag"):
+        parser.error("--agentic-retrieval requires --benchmark and --mode rag, without --answer-results")  # 在创建客户端或加载索引前拒绝分支冲突。
     if not args.use_feedback and args.review_results is None:  # 关闭反馈只对复用旧审查的修订分支有意义。
         parser.error("--no-revision-feedback requires --review-results")  # 在构造客户端或创建输出前拒绝无效参数组合。
     if args.review_results is not None and (args.answer_results is None or args.benchmark is None):  # 修订使用原回答、旧审查和公开评分题库三份输入。
@@ -537,7 +570,7 @@ if __name__ == "__main__":
                     config_dir,  # 公开配置目录，已经由argparse转换为Path。
                     benchmark,  # 实际选择的QA题库路径。
                     model_name=model_name,  # 选择模型配置。
-                    mode=mode,  # 本轮运行无检索基线。
+                    mode=mode,  # 选择闭卷或检索增强问答模式。
                     task=task,  # None表示读取题库内全部任务。
                     limit=limit,  # None表示不限制题数。
                     run_name=run_name,  # 原样传入，由main_qa处理默认名称。
@@ -546,7 +579,9 @@ if __name__ == "__main__":
                     cache_dir=cache_dir,
                     embedding_model=embedding_model,
                     k=args.k,
-                    index_path=index_path
+                    index_path=index_path,
+                    agentic_retrieval=args.agentic_retrieval,
+                    max_retrieval_rounds=args.max_retrieval_rounds,
                 )  # 返回评分、用量、耗时及逐题评分。
         print(json.dumps({key: summary[key] for key in ("metrics", "generation", "latency")}, ensure_ascii=False, indent=2))  # 显示QA评分、用量和耗时，逐题详情保存在文件中。
         

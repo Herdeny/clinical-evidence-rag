@@ -199,7 +199,7 @@ def build(output_dir=None, root=ROOT, tokenizer_path=TOKENIZER_PATH):
     output_dir = Path(output_dir) if output_dir else root / "data/evaluation/ct_v3"
     # 任何重建都先保护已有人工修改。
     guard_existing_output(output_dir)
-    # 读取助手显式编写、仍待独立人工复核的条件蓝本。
+    # 读取AI生成、尚待独立人工复核的条件蓝本。
     blueprint_path = root / "data/evaluation/ct_v3/blueprints.json"
     # 蓝本是数据输入，不执行任意Python。
     spec = json.loads(blueprint_path.read_text())

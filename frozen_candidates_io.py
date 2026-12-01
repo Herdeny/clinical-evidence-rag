@@ -10,7 +10,7 @@ import json
 from math import isfinite
 # 解析显式传入的数据和回执路径。
 from pathlib import Path
-# 复用用户已实现的BEIR读取和标题拼接规则。
+# 复用BEIR数据读取和标题拼接规则。
 from benchmark_data import load_beir_dataset
 
 
@@ -78,7 +78,7 @@ class FrozenCandidates:
             hit['score'] = score
             # 不将qrels或相关性等级放入候选。
             hits.append(hit)
-        # 返回值可直接传给用户已实现的rerank。
+        # 返回值可直接传给重排函数。
         return hits
 
 
@@ -86,7 +86,7 @@ class FrozenCandidates:
 def load_frozen_candidates(receipt_path, *, data_dir):
     # 以回执位置解析相对产物路径。
     receipt_path = Path(receipt_path).resolve()
-    # 记录用户实际传入的数据目录。
+    # 记录本次运行使用的数据目录。
     data_dir = Path(data_dir).resolve()
     # 冻结回执只读解析。
     receipt = json.loads(receipt_path.read_text(encoding='utf-8'))

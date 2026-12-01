@@ -217,14 +217,14 @@ class RetrievalEntryTests(unittest.TestCase):
         self.assertEqual(bound['cache_dir'], ROOT / 'cache/embeddings')
         # 默认结果名延续已约定格式。
         self.assertEqual(bound['run_name'], 'medical_v3_dense_ct_dev')
-        # 新参数按用户已实现的接口传入，默认评估保持关闭。
+        # 传入扩展参数，并保持默认评估关闭。
         self.assertEqual((bound['config_dir'], bound['result_dir'], bound['profile_name'], bound['review']), (ROOT / 'configs', ROOT / 'results', 'deepseek_flash', False))
 
     # 检验自定义评测路径和RRF运行名传递。
     def test_cli_custom_paths_and_name(self):
         # 这些路径只用于参数解析，不会读取正式数据。
         cache = self.root / 'custom-cache'
-        # 指定用户实现的全部可配置路径。
+        # 显式指定可配置的输入与输出路径。
         arguments = ['--method', 'rrf', '--cache', str(cache), '--cases', str(self.cases_path), '--evidences', str(self.evidence_path), '--run-name', 'synthetic_cli', '--review', '--config', str(self.root / 'configs'), '--result-dir', str(self.root / 'results'), '--profile', 'synthetic']
         # 解析并还原真实main参数映射。
         bound = self.run_cli(arguments)

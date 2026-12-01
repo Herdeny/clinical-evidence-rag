@@ -16,7 +16,7 @@ import unittest
 # 创建可记录调用参数和模拟错误的假检索函数。
 from unittest.mock import Mock
 
-# 导入用户实现的纯融合函数与查询编排。
+# 导入排名融合函数与混合检索编排。
 from retrieve_rrf import fuse_rankings, retrieve_rrf
 
 

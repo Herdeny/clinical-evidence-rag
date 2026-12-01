@@ -355,7 +355,7 @@ def validate_run(run_name, *, checked_on, result_dir=ROOT / "results"):
     assert resources["Exit status"] == "0"
     # 核对资源统计属于当前运行。
     assert f"--run-name {run_name}" in resources["Command being timed"]
-    # 核对对应入口真正支持的参数，不让用户核心迁就旧核验脚本。
+    # 按入口当前支持的参数核对运行配置。
     if audit['method'] == 'frozen_rerank':
         # 新入口以profile选择模型，方法由脚本职责确定。
         assert 'run_reranking_eval.py' in resources['Command being timed'] and f"--profile {audit['reranker_profile']}" in resources['Command being timed']

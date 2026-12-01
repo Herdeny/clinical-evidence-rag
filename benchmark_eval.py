@@ -127,7 +127,7 @@ def evaluate_multiple_choice(questions_df, gold_answers, answer_records):
         answer = gold_answers[question_id]
         record = record_map[question_id]["result"]
         if not record["original_query"] == question["query"]: raise ValueError("Query is inconsitent with original")
-        if record["status"] == "error":
+        if record["status"] in ("error", "unanswered"):
             predited_answer = None
             correct = 0
         elif record["status"] == "ok":
@@ -180,6 +180,7 @@ def evaluate_multiple_choice(questions_df, gold_answers, answer_records):
         "query_count": total_query_count,
         "ok_count": int((eval_df["status"] == "ok").sum()),  # 统计状态为ok的行，转成普通整数便于保存。
         "error_count": int((eval_df["status"] == "error").sum()),  # 统计失败行，失败题仍然留在评分表中。
+        "unanswered_count": int((eval_df["status"] == "unanswered").sum()),  # 单独统计未作答题数。
         "accuracy": global_accurancy,
         "macro_accuracy": macro_accuracy,
         "per_task": per_task

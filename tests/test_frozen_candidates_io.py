@@ -14,7 +14,7 @@ import unittest
 from types import SimpleNamespace
 # 记录真实rerank接收的句对。
 from unittest.mock import Mock
-# 测试本轮辅助和用户已实现的重排函数之间的衔接。
+# 验证冻结候选与重排函数的接口兼容性。
 from frozen_candidates_io import load_frozen_candidates
 # 不创建真实CrossEncoder，只使用用户的纯函数。
 from rerank_core import rerank

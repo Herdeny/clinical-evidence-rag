@@ -49,7 +49,7 @@ class BenchmarkEvalTests(unittest.TestCase):
             calls.append((query, k))
             # 混合数值表示检验输出转换为Python浮点数。
             return [{"id": "A", "score": "0.9"}, {"id": "B", "score": 0.8}] if query == "Original FULL query?" else []
-        # 调用实际用户实现与真实评分包。
+        # 调用实际评测函数和评分库。
         frame, run = evaluate_beir_retrieval(queries, qrels, retrieve)
         # 每题仅一次检索，使用默认最大K。
         self.assertEqual(calls, [(query, 100) for query in queries["query"]])

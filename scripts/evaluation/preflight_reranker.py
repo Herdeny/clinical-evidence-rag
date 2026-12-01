@@ -1,4 +1,4 @@
-# 在用户终端检查真实重排模型，不运行完整排序评测。
+# 检查重排模型的实际运行配置与小批打分。
 import argparse
 # 保存实际输入、模型配置与预检结果。
 import json
@@ -108,7 +108,7 @@ def scan_candidate_lengths(reranker, frozen, *, batch_size=1):
 
 # 检查原始分数，不要求概率范围或L2归一化。
 def check_scores(values, count):
-    # 与用户rerank使用相同的NumPy输出语义。
+    # 与重排函数保持相同的NumPy输出语义。
     scores = np.asarray(values)
     # 每个句对应返回一个有限分数。
     if scores.ndim != 1 or scores.shape != (count,) or not np.isfinite(scores).all():
@@ -118,7 +118,7 @@ def check_scores(values, count):
     return {'shape': list(scores.shape), 'dtype': str(scores.dtype), 'all_finite': True, 'scores': [float(value) for value in scores]}
 
 
-# 正式GPU预检仅在用户显式运行本工具时发生。
+# 命令行入口执行真实GPU预检。
 def run_preflight(config_dir, data_dir, receipt_path, profile_name):
     # 使用与正式入口相同的配置文件。
     profile_path = Path(config_dir) / 'reranker_profiles.json'
@@ -126,7 +126,7 @@ def run_preflight(config_dir, data_dir, receipt_path, profile_name):
     profile = json.loads(profile_path.read_text(encoding='utf-8'))[profile_name]
     # 先核对实际候选来源，再占用GPU。
     frozen = load_frozen_candidates(receipt_path, data_dir=data_dir)
-    # 预检必须在用户可见GPU终端执行，不自动回退到CPU。
+    # 按配置的GPU执行预检，避免CPU回退掩盖设备配置错误。
     if torch.device(profile['device']).type != 'cuda' or not torch.cuda.is_available():
         # 没有GPU时直接说明运行环境要求。
         raise RuntimeError('Run this preflight in your CUDA terminal')
@@ -178,7 +178,7 @@ def run_preflight(config_dir, data_dir, receipt_path, profile_name):
     torch.cuda.synchronize(device)
     # 不把该小批耗时当作完整查询延迟。
     started = perf_counter()
-    # 采用用户rerank中已经使用的实际predict参数。
+    # 使用与重排函数一致的predict参数。
     values = reranker.predict(pairs, batch_size=profile['batch_size'], show_progress_bar=True, convert_to_numpy=True)
     # 等待GPU完成后结束计时。
     torch.cuda.synchronize(device)

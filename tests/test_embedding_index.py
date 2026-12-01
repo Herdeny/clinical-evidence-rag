@@ -21,9 +21,9 @@ import numpy as np
 # 构造带有非连续索引标签的证据表。
 import pandas as pd
 
-# 直接准备缓存状态，独立验证用户编排函数的各个入口分支。
+# 直接构造缓存状态，验证缓存复用和重新编码分支。
 from embedding_cache_io import DocumentEmbeddingCache
-# 导入用户已经实现的函数，不改写它的核心逻辑。
+# 导入文档向量缓存构建函数。
 from embedding_index import prepare_document_embeddings
 
 

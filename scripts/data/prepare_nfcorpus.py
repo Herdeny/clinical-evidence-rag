@@ -95,7 +95,7 @@ def check_dataset(folder):
     if any(not isinstance(row.get("text"), str) or not row["text"].strip() for row in corpus_rows + query_rows):
         # 空文本不静默过滤。
         raise ValueError("Empty official text")
-    # 标题是独立字段，留给用户的适配函数组装检索输入。
+    # 标题单独保存，检索适配层负责与正文拼接。
     if any(not isinstance(row.get("title"), str) for row in corpus_rows):
         # 保持官方数据格式明确。
         raise ValueError("Unexpected corpus title type")
@@ -233,7 +233,7 @@ def prepare(root=ROOT, verify_only=False, source="huggingface"):
             records = frame[fields].to_dict("records")
             # 输出UTF-8 JSONL，字段值不修改。
             target = prepared / f"{name}.jsonl"
-            # 不在构建器中连接title和text，该适配由用户实现。
+            # 分别保存title和text，拼接规则由检索适配层统一处理。
             target.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in records), encoding="utf-8")
             # 回读必须与供应方字段逐值相同。
             if [json.loads(line) for line in target.read_text().splitlines()] != records:
@@ -281,7 +281,7 @@ if __name__ == "__main__":
     parser.add_argument("--source", choices=("huggingface", "beir"), default="huggingface")
     # 解析用户指定行为。
     args = parser.parse_args()
-    # 数据准备不调用用户的检索或生成代码。
+    # 数据准备与检索、生成流程分离。
     result = prepare(verify_only=args.verify_only, source=args.source)
     # 只打印规模和状态，不输出测试查询内容。
     print(json.dumps({"status": result["status"], **result["validation"]}, ensure_ascii=False, indent=2))

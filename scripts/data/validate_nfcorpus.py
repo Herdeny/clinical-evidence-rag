@@ -29,7 +29,7 @@ def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-# 校验公开数据，不实现用户的数据适配函数。
+# 校验公开数据的结构及固定版本身份。
 def validate(tokenizer_path=DEFAULT_TOKENIZER):
     # 将路径参数标准化。
     tokenizer_path = Path(tokenizer_path)
@@ -93,7 +93,7 @@ def validate(tokenizer_path=DEFAULT_TOKENIZER):
     prefix = "将此句子表示为便于检索相关段落的形式： "  # 长度诊断采用与当前BGE配置相同的中文指令。
     # 模拟现有LangChain封装的换行处理。
     dev_lengths = [len(tokenizer.encode(prefix + text.replace("\n", " "), add_special_tokens=True).ids) for text in dev_texts]
-    # 检查旧实验和用户核心模块未被数据准备改写。
+    # 确认数据准备未改写已有评测产物和项目源码。
     protected = json.loads((ROOT / "results/ct_eval_v3_input_receipt.json").read_text())["protected_sha256"]
     # 只比对指纹，不运行旧检索。
     assert all(digest(ROOT / name) == sha for name, sha in protected.items())

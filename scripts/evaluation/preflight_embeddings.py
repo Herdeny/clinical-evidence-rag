@@ -1,4 +1,4 @@
-# 在用户可见终端检查模型配置与小批编码，不构建全量文档缓存或运行检索评测。
+# 检查模型配置与小批编码，不构建全量文档缓存。
 import argparse
 # 保存配置、输入指纹和小批检查结果。
 import json
@@ -73,7 +73,7 @@ def check_vectors(values, rows, dimension):
     return {'shape': list(vectors.shape), 'dtype': str(vectors.dtype), 'all_finite': True, 'norm_min': float(norms.min()), 'norm_max': float(norms.max())}
 
 
-# 用户终端执行真实预检；只编码最多三篇文档及一条原查询。
+# 编码小批文档和原查询，核对设备、维度及数值范围。
 def run_preflight(config_dir, data_dir, profile_name):
     # 配置目录必须由调用方明确提供。
     profile_path = config_dir / 'embedding_profiles.json'
@@ -131,7 +131,7 @@ def run_preflight(config_dir, data_dir, profile_name):
     indices = list(dict.fromkeys([0, min(1, len(texts) - 1), int(np.argmax(document_lengths))]))
     # 文本仍保持读取器返回的原始内容，交由真实LangChain接口处理。
     samples = [texts[index] for index in indices]
-    # 编码前提示用户实际批次与样本数。
+    # 编码前显示实际批次与样本数。
     print(f"小批编码：{len(samples)}篇文档＋1条查询，文档batch={model.encode_kwargs['batch_size']}", flush=True)
     # 计时从同步完成的GPU状态开始。
     torch.cuda.synchronize(device)
@@ -193,5 +193,5 @@ if __name__ == '__main__':
     display = {key: report[key] for key in ('status', 'gpu_name', 'actual_device', 'actual_weight_dtype', 'actual_dimension', 'actual_max_seq_length', 'document_count', 'dev_query_count', 'document_token_max', 'documents_over_limit', 'query_token_max', 'queries_over_limit', 'gpu_peak_allocated_bytes', 'gpu_peak_reserved_bytes', 'document_vectors', 'query_vectors')}
     # 告知完整报告的实际保存位置。
     display['report_path'] = str(args.output.resolve())
-    # 进度和关键摘要可直接在用户终端查看。
+    # 在终端显示预检进度和关键摘要。
     print(json.dumps(display, ensure_ascii=False, indent=2), flush=True)

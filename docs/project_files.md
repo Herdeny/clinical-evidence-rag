@@ -1,5 +1,29 @@
 # 现在应该看哪些文件
 
+**当前完成：有限补查完整500题对照，无准确率收益。** 普通RAG390／500、图387／500；3改善／6退步，图3需澄清／1预算停止／1评估超时。仅24901580补查，引入13条新最终证据仍未作答；所有495道已作答题证据输入与普通RAG相同，7次换选项不能算补查收益。普通500调用／6943971 tokens，图997调用／14082523已知tokens＋1次未知用量；完整CLI12:48.37／38:00.68。结果、评分／保存复算、预算／路由／排名、源码和原件SHA已核验，见results/pubmedqa_bm25_lucene_agentic_comparison_dev_500_01_validation.json与_comparison.json及[开发记录](benchmark_scope.md#bounded-evidence-retrieval-dev-500)。无助手真实API或新检索，MIRAGE最终留出保持。
+
+**下一核心任务。** 在原evidence_review.py的review_evidence明确“文献研究结论问答”的评估目标，避免把研究题统一当成个体诊疗或正式指南推荐核查；临床决策的证据要求保持。任务差异已由运行后原作者开发标注辅助诊断，不能据此宣称医学正确率。该改进未实现，核心由用户写，助手先给完整逻辑和位置；不新建入口、合成benchmark或强制补查。本阶段代码与实测记录集中提交，用户无关删除与草稿保留。下方三题与接线说明为历史过程。
+
+**三题验收边界。** 两组均2/3答对、3ok；图三题全首轮充分、generate，无真实补查／改写。普通3调用／36606 tokens，图6调用／74973 tokens；逐题历史、配置、源码、评分、引用归属和成本已核对，原件保持。不能由这三题报告补查收益或充分性医学正确率，下一步不调整策略，直接在公开开发500题比较。01导入失败记录保留，02实际导入及两组退出0；代码未因兼容命令而更改，MIRAGE7663未使用。
+
+**当前用户编写：run_benchmark_eval.py中main_qa的构图与传参。** 评分及实际图→迭代器→评分→保存链4项检查通过，报告results/qa_evidence_scoring_validation_01.json。CLI新开关／预算、格式检查、元数据／额外源码身份及独立默认名已由助手准备（qa_agentic_entry_preparation_01.json，6项检查）；用户将build_llm后if agentic_retrieval中的占位替换为构图赋值，绑定retrieve_fn、llm和evidence_control["rrf_constant"]，再给原iter_question_answers调用追加evidence_graph与max_retrieval_rounds。整批只构图一次，不新增客户端／脚本或invoke；原--config／--model-name／可选run_name保持，图入口当前仍未实现。保存后再验收实际入口，真实API／索引0，不提交或运行正式评测。
+
+**最新完成：qa_core.py中的iter_question_answers图分支，下一步适配原评分／保存器。** 用户明确仅此一次要求助手直接修改，已完成每题初始化、互斥普通／图检索、generate才作答、unanswered／error分开、完整evidence_state及耗时保存；11项实际编译图配固定模型检查通过，包括原两种模式保持、连续三题无串题、已知／未知成本和失败停止，报告results/qa_evidence_graph_validation_01.json。其他QA定义保持，真实API／索引0，未提交。保存成本随后已接通，评分／CLI仍待完成，当前不能运行新分支正式评测；后续核心默认仍由用户写，单次授权不扩大。
+
+**已验收的检索图。** build_evidence_retrieval_graph复用EvidenceRetrievalState和retrieve／review／rewrite三个节点，partial绑定外部检索器／llm，两个路由控制循环及停止，返回CompiledStateGraph。15项实际编译图配非医疗固定后端检查通过，包括预算、重复／无新增、解析／API失败和跨题历史独立；构图不执行调用，列表使用默认覆盖语义。当前编写任务为上方批量QA接入；完整真实效果仍待实验。
+
+**已验收的定向查询节点。** evidence_rewrite_node一次生成缺口查询；新查询retrieve，和全部实际历史query去首尾空白比较后重复则stop/repeated_query，生成失败stop/query_rewrite_error。完整候选／错误／已知及未知用量与rewrite_elapsed_ms保存于历史，不改原query／hits／检索次数；实际提示词／解析配固定模型通过10项检查。原失败报告保留，当前任务为上方图编排。
+
+**已验收的评估节点。** evidence_review_node一次调用review_evidence，并复用choose_evidence_action；完整结果和四字段评估历史保持，返回review_result／review_history／action／stop_reason。原query用于评估，检索次数不增，最后一轮仍允许充分后generate；失败状态先处理，证据缺口从内层review读取。完整分支及成本保存通过10项非医疗固定模型检查；不等于充分性医学正确率。旧失败报告保留，当前任务以上方查询节点为准。
+
+**注释规范已调整。** 源码与测试说明职责、数据约定和设计原因，教学任务、分工和临时字段计数留在聊天／开发文档。已清理同类教学措辞，代码执行逻辑、提示词及历史快照保持，不因注释维护单独提交。
+
+**已验收的检索状态与节点。** EvidenceRetrievalState保存原query、当前retrieval_query、k、已完成／最大轮数、当前hits、最新review_result／rewrite_result、三类history、action／stop_reason；初次轮数0、上限2、k32，结果None／历史空列表。evidence_retrieval_node一次retrieve_fn并计时，用所有历史原始排名＋新raw_hits融合；最终至多k条，记录新增上下文ID，空上下文stop/no_evidence、无新ID stop/no_new_evidence、有新ID进入后续评估。不重复累计旧融合结果，不沿用旧上下文评估；旧失败观察保留在review_01。后续完整图及实际收益仍未验证。
+
+**已验收：query_rewrite.py中rewrite_query的缺口模式。** 7项固定响应检查通过：None默认及显式None、缺口JSON／消息／一次调用、输入与原问题保持、重复查询合法、失败用量保留／异常单次传播、参数前置拒绝和旧schema／解析／批量AST保持；system普通模式只有缩进空白变化，不要求返工。报告results/query_rewrite_gap_validation_01.json，旧失败与准备记录保留，真实API0，无实际补查质量成绩；核心由用户完成。
+
+**已验收：evidence_review.py中的choose_evidence_action。** 原8个分支及可配置总预算边界共10项通过，输入不变、原定义保持；记录results/evidence_action_route_validation_01.json，旧review_01与准备记录保留，无API／医学质量结果。error→stop，充分→generate，缺病例条件→clarify，无病例缺口且缺证据并有预算→retrieve，其余stop。默认最多总共2轮检索、初查计1，路由不改计数；后续接LangGraph与现有检索／融合，当前图尚未实现。
+
 **当前阶段已完成：无反馈重答真实500题及配对分析已验收。** pubmedqa_answer_revision_no_feedback_dev_500_01仍同14题触发，原384／500→383／500，Macro-F1 0.616550→0.615111；0升1降，5采用／8不自洽拒绝／1复审失败。无反馈13／14原始候选未改选，唯一18005142改选与gold不符且被判supported；24172579两次引用都增加vs后的句点，严格拒绝后保留原结果。实际29调用（14生成／15审查）共426590 tokens全已知，含失败轮；64条可用引用回查通过。报告results/pubmedqa_answer_revision_no_feedback_dev_500_01_validation.json，原件及准备记录保持，助手API0。带反馈384／500、无反馈383／500仅差1题，均未优于原RAG，修订继续可选；下一阶段先核对公开评测与原有接口再推进缺口驱动有限补查，尚未实现。按用户最新要求，本项代码、两组实测及分析集中收尾，不逐小步提交。
 
 **此前本地接线验收：** 原evidence_review.py／run_benchmark_eval.py增量支持use_feedback=True及可选--no-revision-feedback，默认行为／命名／旧门控保持；固定响应完整500题同14触发／28调用，真实CLI与独立审查重试通过9项检查。软件记录answer_revision_feedback_control_validation_01.json不当真实成绩；后续真实运行29调用单列。未新增状态、根目录脚本、保存函数或模型，原qa_core.py与保存模块保持。

@@ -1,10 +1,66 @@
 # 项目背景、进度与后续任务交接
 
-最后核对：2026-12-01。本文用于在后续对话、上下文压缩或换助手时恢复项目。内容依据用户的项目要求、当前代码、保存的输出及结果文件整理。该日期是交接更新日，不覆盖来源此前的核验日期。
+最后核对：2026-12-02。本文用于在后续对话、上下文压缩或换助手时恢复项目。内容依据用户的项目要求、当前代码、保存的输出及结果文件整理。该日期是交接更新日，不覆盖来源此前的核验日期。
 
 **接手时先读本文件，再检查当前代码和用户最新提交的输出。不要把规划当成实现，不要从 B0 重新教起。用户后续明确指令优先于本文，代码与输出的变化需要及时更新到本文。**
 
 ## 1. 当前应从哪里继续
+
+**当前阶段已完成：有限补查实现、完整500题实测及分析。** 用户已执行pubmedqa_bm25_lucene_rag_zh_dev_500_01与agentic_rag_zh_dev_500_01，两组全部500题、同中文指令／deepseek_flash／Lucene23898701／Top32，图总预算2含初查、RRF60；未串答案修订、未用MIRAGE最终7663。普通390／500=78.0%、Macro-F1 0.621302；图387／500=77.4%、0.620050，495作答／4未作答／1评估超时。全部原件SHA、源码／快照／题号／选项／索引／配置、实际评分保存复算、各轮预算／路由／融合、调用与用量独立核对通过，报告results/pubmedqa_bm25_lucene_agentic_comparison_dev_500_01_validation.json及_comparison.json；准备回执保留历史状态，助手API／搜索／模型／.env读取0。README与docs/benchmark_scope.md#bounded-evidence-retrieval-dev-500已写明实测与边界。
+
+**本轮效果与归因。** 3题错→对／6题对→错；500题初查原始排名完全相同。图实际只补查24901580，第二轮引入13条新最终上下文，13条已回查原分片文本／PMID／locator，仍不足后预算停止、未调用QA。所有495道已作答题的题干／选项／有序证据四字段及输入token数与普通RAG完全相同；7道换选项为3改善／4退步，不能归因于新证据。另5题未生成使原答对的20594006（需澄清）与22205377（评估超时）计0；其余24160268／24434052需澄清、24901580预算停止，普通也未答对。图最终generate495／clarify3／stop2，参考PMID初查／最终均498／500。两组1174／1149引用ID归属有效，不作医学蕴含或澄清准确率结论。相同495题普通388正确／图387正确；主成绩保持500分母。
+
+**完整成本。** 普通500次QA／6943971 tokens，图997调用（495QA／501评估／1改写）／14082523已知tokens，996调用用量完整、评估超时1次未知；已知tokens为2.028倍，不能当完整计费量。CLI12:48.37／38:00.68、RSS5714720／5749616KiB，退出均0；检索约29ms、QA约1.5s、评估约3.08s，主要耗时模型API。全程1497逻辑模型调用，1496已知响应ID唯一；整图耗时不与阶段叠加。无并发代码或新运行，不为只读统计问题改核心或测试。
+
+**下一核心任务：在已有充分性评估接口明确研究结论问答的目标。** 当前评估器沿用临床决策示例，将部分PubMedQA研究题当成患者处置或正式指南推荐核查。运行后只读原作者开发标注确认任务差异：20594006研究条件已有无症状人群，24434052研究对象明确是某地区黑色素瘤，24901580作者按30例研究给yes而非确认正式指南地位。不能为了命中yes把研究结果升格指南推荐，也不能统一要求不存在的个体病例信息；maybe与未作答仍分开。先在原review_evidence及必要的调用接口增量明确任务目标，保留临床决策任务的证据要求；具体业务／提示词仍用户写，格式检查／I/O由助手写，不新增根目录脚本、合成benchmark或强制补查。改进尚未实现，不写收益；普通RAG继续默认，有限补查保持可选。本阶段提交后再给下一单位的完整位置／变量来源／执行顺序，不在用户写之前代填核心。
+
+**本阶段交付与提交范围（实际发布身份以Git历史核对，不重复提交已发布内容）。** 包含检索图／缺口查询／QA与评分保存入口及本轮文档、此前授权的专业注释清理；排除用户Notebook删除、.vscode、run_query_rewrite_retrieval_eval.py草稿及evidence_review.py无关空白改动。不新建PR（徽章PR仅此前一次），不逐小步提交。真实LLM／GPU／索引运行持续由用户终端执行。下方为实现过程和三题准备的历史记录，当前状态以上方完整500题为准。
+
+**最新实测：02同3题联调已通过，实际未触发补查。** 用户在终端执行02导入检查及两组评测，均退出0；普通RAG3次QA，图流程3次充分性评估＋3次QA，9个真实响应ID均唯一。图中每题均初查1轮、评估sufficient=True、action=generate、无缺病例事实／缺证据、无改写或第二轮检索；因此只验证“检索→评估→作答”，不能宣称真实补查／澄清／失败分支已运行。两组都3ok／0error／0unanswered、2/3答对、Macro-F1=0.2666667，三题选项相同；10340286两组均A而公开gold为C，说明模型判充分不等于答案正确，但不从三题调整策略。普通共36606 tokens（36060输入＋546输出）；图共74973（72765＋2208），分为QA36650与评估38323。整体CLI8.83s／19.31s，RSS1261976／1256704KiB；整图与内部阶段耗时不相加。两组配置／源码／题目／选项／索引／k与准备一致，96个初查原始命中与此前逐原分片核验的旧三题记录相同，当前未再读原分片；各组8个引用ID均属于最终hits，不声称医学蕴含核验。已用实际读取／评分／保存函数从已有响应离线复算，并独立核对调用数、tokens及耗时；原件SHA保持，完整报告results/pubmedqa_bm25_lucene_agentic_comparison_smoke_3_02_validation.json。助手没有新增真实检索、模型、API或.env读取，准备回执不事后改写。
+
+**导入兼容实测已通过，01失败记录保留。** 01在Pyserini导入阶段因其未使用的OpenAI客户端拒绝空密钥退出，尚无检索或DeepSeek调用，第二组未启动；原run.log／resources.txt及failure_analysis.json保留，重复运行被防覆盖正常阻止。02仅在命令子进程中为缺失／空OPENAI_API_KEY提供非秘密占位值，保留已有非空值，DeepSeek仍读取DEEPSEEK_API_KEY；不改核心、依赖包或全局环境。用户实际导入成功并完成两组联调，运行时兼容已确认；第三方模块的提前初始化行为本身未修复，后续Lucene命令仍沿用相同兼容设置。
+
+**最新验收：unanswered评分与保存已接通，4项本地检查通过。** 用户完成evaluate_multiple_choice的两处改动，其他评分定义AST保持。非医疗接口题覆盖混合四状态的完整分母／独立Macro-F1复算、全未作答计0且不转maybe、旧评分表及Accuracy／F1保持，以及实际编译图→原批量迭代器→实际评分→保存／回读完整链。三条固定题最终ok／unanswered／error各1，4实际模型调用、3已知1未知／45已知tokens，未知只算真实失败调用、不重复算派生QA错误；这些仅为程序接线记录，不是公开基准质量成绩。报告results/qa_evidence_scoring_validation_01.json，真实API／索引／模型／.env读取0，未提交。
+
+**已完成的入口接线合同。** main_qa新增可选agentic_retrieval=False／max_retrieval_rounds=2，CLI --agentic-retrieval／--max-retrieval-rounds及冲突检查已接通。evidence_control统一保存并传入融合参数，记录框架版本、question-only、预算和未作答口径；额外源码SHA纳入图／改写／融合。普通默认名保持，图默认qa_{task或all}_agentic_rag_{model_name}，显式run_name优先、无时间戳，原--config／--model-name保持。整批构图一次，records在图开关外统一创建并接收evidence_graph／max_retrieval_rounds；score_fn保持原题目／gold预绑定。用户已完成业务并通过上方6项入口检查，当前等待真实三题联调；旧准备和失败记录为历史状态。
+
+**最新完成：save_qa_results已增量接通图阶段调用／成本／耗时统计，评分仍由用户写。** 保存及统计沿用既有助手授权，不扩大上一轮仅此一次的核心迭代器授权。仅修改原保存函数，不新建脚本或改变评分函数。模型成本从review_history／rewrite_history及真实QA调用收集，不重复计终态副本；QA未执行不计额外未知调用。generation.query_count为全部保存题目，call_count／ok_count／error_count为实际模型调用，增加answer_generation_call_count／evidence_review_call_count／query_rewrite_call_count及by_stage，完整已知失败用量照计、未知为None、零调用合法为0。五类耗时附scope，整图与内部阶段不相加；图摘要保留实际检索数、补查题数、动作／停止原因。7项非医疗保存记录检查通过，含5条固定记录的9次调用／7已知2未知／223已知tokens独立复算、JSON原样回读／SHA、零调用与全未知区分、旧单次QA数值保持、输入不变和防覆盖先于消费。报告results/qa_evidence_accounting_validation_01.json，评分回调只是固定接口替身，不冒称真实评分或医学结果；benchmark_eval.py字节未改，其他保存定义AST保持，真实API／索引／模型／.env读取0，未提交。
+
+**最新完成：用户明确“你直接改吧，仅此一次”，助手已完成iter_question_answers图接入并通过11项本地检查。** 本次一次性授权仅覆盖该迭代器的结构与业务补齐，不扩大为后续核心代码代写许可。参数检查留循环外；每题变量／图初态移入同一for，普通RAG与图检索互斥，纯检索耗时从retrieval_history逐轮相加，action=generate才调用原问答。非技术停止记录unanswered，评估／改写技术失败记录error，未调用QA时qa_latency_ms／QA用量为空，完整图终态及整图耗时追加到该题记录。实际编译图与原提示词／解析配非医疗固定后端验证：原closed_book／普通rag记录和调用保持、补查后作答、预算／重复未作答、评估解析失败已知成本、查询API失败未知成本、最终QA接口失败、空检索零模型调用、三题ok→unanswered→ok无串题、后端编程异常原样传播。报告results/qa_evidence_graph_validation_01.json，其他QA定义AST保持，真实API／索引／模型／.env读取0，无新脚本／提交。评分及CLI尚未接通，保存成本随后已完成，详见本节最新记录；不能直接运行新分支的正式评测。
+
+**最新验收：build_evidence_retrieval_graph通过15项本地完整图检查。** 用户完成三个节点partial绑定、两个路由、唯一START普通边、三组条件边及返回compile。实际CompiledStateGraph配既有节点／提示词／解析及非医疗固定后端验证：首轮充分、补查后充分、病例事实澄清、1轮及2轮预算停止、重复查询、无新增证据跳过旧评估、首轮空检索、评估与查询的解析／API失败、可配置3轮、同图跨题复用和后端编程异常传播。两轮正常补查实际2检索／2评估／1改写，输入保持且各历史条数／用量一致，构图不执行调用，绑定rrf_constant生效；报告results/evidence_retrieval_graph_validation_01.json，准备记录保留。旧定义除builder外AST保持，助手未改业务；真实API／索引／模型／.env读取0。完整图已接通，但尚未接批量QA／评分／保存／入口，未产生真实补查收益，不逐小步提交。
+
+**已完成的评分合同。** error和unanswered均预测None／计0，summary单独统计unanswered_count，error_count只计error；所有题保留在总分母，原合法答案判定、Accuracy／Macro-F1公式不改。用户两处改动及实际保存链验收已完成，当前任务以上方main_qa为准。
+
+**最新教学要求：说明整段位置、变量来源和执行顺序，使用简单直白的语言。** 用户指出零散片段让其无法独立拼出函数；以后先结合当前文件给完整结构，再明确在哪个分支新增／移动／替换哪些代码及缩进层级，不用“加一道门”等比喻代替if条件，不只给表格让用户自行推断完整分支。核心代码仍默认用户写，本次迭代器为明确的单次例外；输入格式／保存等既有授权保持。
+
+**最新验收：evidence_rewrite_node通过10项本地检查。** 用户已修正action拼写／新查询赋值及首尾空白查重。实际rewrite_query、缺口提示词及解析配非医疗固定模型响应验证新查询、原查询重复changed=False、上次补查重复changed=True、较早补查查询重复、首尾空白重复、解析／空理由失败已知用量、API失败未知用量、编程异常原样传播及预算前置拒绝。各实际尝试只调用一次，失败／重复仍保存完整历史，原问题／输入／旧定义AST保持；报告results/evidence_rewrite_node_validation_01.json，旧review_01与准备记录保留，真实API／索引／模型／.env读取0。三类节点各自已本地验收，完整图及真实补查质量尚未验证，不逐函数提交。
+
+**已完成的检索图构造合同。** 参数检查由助手准备，用户已完成构图并通过上述15项完整图检查。参数retrieve_fn、llm、rrf_constant=60；StateGraph使用已有EvidenceRetrievalState，注册retrieve／review／rewrite三个节点。partial固定检索节点的retrieve_fn与rrf_constant，另两节点固定同一llm，不在构图函数加载索引／模型或执行invoke。唯一普通边START→retrieve。定义route_retrieval(state)：action=stop时返回stop，否则返回review；条件映射stop→END、review→review。定义可共用的route_action(state)返回state["action"]：review条件映射generate／clarify／stop→END、retrieve→rewrite；rewrite条件映射stop→END、retrieve→retrieve。不要同时从同一节点加固定后继边和条件边，不新增重复充分性／预算判断；使用节点已有action，保留默认状态合并，历史列表已由节点构造完整新值，不叠加列表reducer。返回builder.compile()，不能丢弃编译结果或返回builder。generate仅表示证据可交后续问答，本图不作答、不自动答案修订、不读选项／gold；外层问答适配及真实实验待后续接通。准备记录results/evidence_retrieval_graph_preparation_01.json保留，图业务已完成；当前批量接入以上方为准。
+
+**最新验收：evidence_review_node通过10项本地检查，下一步写evidence_rewrite_node。** 用户已修正嵌套字段读取。实际review_evidence、提示词、解析／校验与choose_evidence_action配非医疗固定模型响应验证：首轮／最后一轮充分、来源缺口补查、病例缺口优先、预算停止、无具体缺口停止、解析及未知证据ID失败保留已知用量、API失败保留未知用量、编程异常原样传播。各调用一次，原query用于评估，输入不变、完整历史／局部返回正确；报告results/evidence_review_node_validation_01.json，旧review_01／02及准备记录保留。旧定义AST保持，助手未改评估业务，真实API／索引／模型／.env读取0；尚无补查图及质量成绩，不逐函数提交。
+
+**已完成的定向查询节点合同。** evidence_rewrite_node使用原query和当前评估的missing_evidence调用rewrite_query一次；失败stop/query_rewrite_error，成功与全部实际历史query去首尾空白比较，重复stop/repeated_query，否则更新retrieval_query并retrieve。失败与重复保留旧检索表达，所有已发生调用都追加round／missing_evidence／完整rewrite_result／rewrite_elapsed_ms四项历史，仅返回retrieval_query／rewrite_result／rewrite_history／action／stop_reason。原query、hits、评估、检索轮数保持，预算前置拒绝；不只依据changed判断重复。主体与上述10项检查完成，当前编写任务以上方构图为准。
+
+**最新验收：EvidenceRetrievalState及evidence_retrieval_node通过9项本地检查。** 用户已保存耗时并按记录遍历历史。非医疗固定检索验证首轮、补查、可配置三轮只融合各次原始排名、不重复累计旧融合结果、空首轮、相同上下文、空补查保留旧证据、最终k上限、预算前置阻止及后端异常原样传播；每次只调用一次，历史／原始排名／输入不变，最后一轮有新ID仍交后续评估。报告results/evidence_retrieval_node_validation_01.json，旧失败review_01与准备记录保留；真实索引／模型／API／.env读取0，尚无补查质量成绩。核心用户写，助手未改节点业务，不逐函数提交。
+
+**评估节点任务合同（已完成并本地验收）。** 助手准备签名、输入格式检查、单次调用计时和APIError结果整理，用户完成一次review_evidence调用及路由／历史／局部更新；不新增文件、schema或客户端。使用原query与当前融合hits，只评估一次、不回答也不检索；完整review_result交给既有choose_evidence_action，retrieval_rounds与max_retrieval_rounds按原状态传入，不在评估节点增加检索次数。动作generate或retrieve时stop_reason=None；clarify为missing_case_facts；stop时先区分status=error→evidence_review_error，其次缺来源且轮数耗尽→retrieval_budget_exhausted，其余insufficient_evidence。history_item四项round=已完成检索轮数、context_ids=本次输入hits的IDs、review_result=完整返回包、review_latency_ms=本次评估耗时；仅返回review_result／review_history=history+[本轮]／action／stop_reason。评估失败仍保存历史，API失败用量未知为None；已返回的解析／字段失败保留原已知用量，不套用答案审查格式，也不捕获编程异常。图、改写包装节点、入口、真实运行仍待后续接通；当前不运行模型或提交。
+
+**最新注释规范：源码使用项目注释，不写教学分工或对话记录。** 用户指出“用户补齐检索图的13项状态类型，不放选项、gold或模型对象”不应出现在项目注释中。后续注释说明代码职责、数据语义、接口约定及非显然约束的原因，不写“用户完成”“助手准备”“本轮补齐几项”等教学安排，也不以易失效的字段数量代替用途说明。教学步骤、逐行解释与贡献分工留在聊天／开发记录。已清理源文件和测试中的同类措辞，原运行快照不改；改动只涉及注释及一处模块说明，不改变执行逻辑。EvidenceRetrievalState及检索节点仍由用户继续编写，注释维护不代表业务已验收或允许助手代写，不单独提交本次维护。
+
+**已完成的检索状态约定。** 状态13字段及调用初值：query:str原问题、retrieval_query:str初始同query、k:int=32、retrieval_rounds:int=0、max_retrieval_rounds:int=2、hits:list[dict]=[]、review_result:dict|None=None、rewrite_result:dict|None=None、retrieval_history:list[dict]=[]、review_history:list[dict]=[]、rewrite_history:list[dict]=[]、action:str|None=None、stop_reason:str|None=None。类只写类型，初值在将来构造每题字典时设置；不放题号／选项／gold／模型／索引对象。query用于回答／评估、retrieval_query只用于当前检索，原始排名在检索历史里，不另增rankings或query_history重复字段。
+
+**检索节点的完整任务。** evidence_retrieval_node(state,*,retrieve_fn,rrf_constant=60)只调用一次已注入retrieve_fn(retrieval_query,k)，用perf_counter仅测此调用；不加载索引或模型。raw_hits保留原始排名，rankings=[item["hits"] for item in history]+[raw_hits]，用现有fuse_rankings(rankings,k,rrf_constant=rrf_constant)得到merged_hits，始终最多k条；不能把上轮已融合hits再当作新一路重复融合。previous_hits是旧最终上下文，用其ID集合与merged_hits比较，按融合顺序取new_context_ids。merged_hits为空→action=stop／stop_reason=no_evidence；非空但无新上下文ID→stop／no_new_evidence；有新ID→action=None／stop_reason=None，交给随后评估，不能因本次完成后预算恰好耗尽而跳过最后一次评估。每轮history_item六项round=旧轮数+1、query=实际retrieval_query、hits=raw_hits、context_ids=融合后IDs、new_context_ids、retrieve_latency_ms。仅返回六字段：hits=merged_hits、retrieval_rounds+1、retrieval_history=history+[本轮]、review_result=None、action、stop_reason。旧评估对应旧上下文，更新证据后清空当前review_result，旧评估及其成本仍留review_history；rewrite_result／rewrite_history等其他状态保持。输入／raw排名／旧历史不原地改，unexpected检索或编程异常自然传播，不伪造可用结果。节点格式已在任何检索前检查预算与历史长度，默认rrf_constant60不声称最优。该检索节点现已实现并通过上方本地检查；完整图与真实补查质量仍未验证，不逐小步提交。
+
+**最新查询验收：rewrite_query两种模式通过7项本地检查。** 默认None及显式None保持原普通改写要求／返回协议，human原问题相同，system仅缩进空白变化；不要求用户为格式返工，也不声称原始请求字节完全相同。缺口模式两消息／一次invoke、原问题与完整JSON缺口进入消息、输入不变；返回原查询仍ok且changed=False；空查询／空理由／解析失败保留已知用量，API和编程异常原样单次传播，新增参数非法时调用前拒绝。旧RewriteResult／rewrite_queries及共享响应解析AST保持。报告results/query_rewrite_gap_validation_01.json，旧review_01与准备记录保留，真实API／模型／.env读取0；中文定向要求已人工读源码核对，不等于模型遵循率或医学／检索效果。用户完成核心，助手未代写提示词或分支。
+
+**已接通的查询接口。** 原rewrite_query(query,*,llm,missing_evidence=None)共用一份schema／解析；None为普通模式、非空列表为定向查询，来源是同题review_result["review"]["missing_evidence"]，后续只有retrieve动作传入。query／original_query保留原问题，缺口独立序列化到missing_evidence_text；中文缺口加英文原问题时按原问题语言输出，缺口是待查目标、不补未知事实、不作答。没有新函数／脚本／schema、检索或内部重试；查询重复留给后续图停止。这里只验证软件接线，尚无真实补查查询成绩。
+
+**最新纯路由验收：choose_evidence_action通过10个本地业务边界。** 用户移除两处多余not后，原8个分支及max=3的可补查／预算耗尽均符合约定，输入不变；status=error不读None正文，最后一轮充分仍generate，两种缺口同时存在优先clarify，来源缺口具体且有预算才retrieve，其余stop。所有旧函数／schema AST保持；报告results/evidence_action_route_validation_01.json，旧review_01的3／8失败观察及准备记录保留。无真实API／模型／.env读取，也无补查图或临床充分性成绩。核心路由由用户完成，仍按完整功能阶段集中提交，8dc7d26之后尚未提交本阶段草稿；普通条件错误不录工程案例。
+
+**补查阶段的整体设计已明确，后续节点尚未实现。** 在现有文件中接LangGraph：原问题初查→review_evidence→generate／clarify／stop／定向补查→必要时再评估。复用现有retrieve_fn(query,k)和Lucene，不换语料／模型／框架；每路默认k=32、总检索轮次默认2，检索端仅使用问题和来源证据缺口，不输入选项、gold或参考PMID。后续定向查询在原query_rewrite.py扩展，输入原问题和明确missing_evidence，不能把普通等义改写冒充缺口驱动检索。补查后复用retrieve_rrf.py现有fuse_rankings对原／新排名按ID融合去重，沿用rrf_constant=60并保留最终最多k条及原始排名；不直接混排不同查询的BM25原分数。重复查询、最终上下文无新增ID、评估／改写失败或预算耗尽明确停止；旧答案审查／自动修订默认不串入新实验。图记录各轮查询、命中、进入最终上下文的新ID、评估、停止原因和全部新调用／已知及未知用量。该融合选择只是复用现有实现的预定策略，没有补查质量成绩。
+
+**公开研究／数据与评测边界已核查（2026-12-01）。** 参考固定Adaptive-rag的app/retrieval/self_rag.py：结构化充分性／missing_aspect、改写检索、累积与上限；其_grade失败时用bool(chunks)作为充分性，不能照搬该兜底。Self-RAG原仓库用反思token训练Critic／Generator并提供MIT许可，本项目只借鉴按需检索思路，不声称复现训练；CRAG作者原仓库含评估器、纠正检索与web扩展，根目录本次未见许可证、LICENSE请求404，未确认代码复用许可，本轮不复制代码／数据／权重。Adaptive README标MIT，但本次未成功读取其LICENSE原文，后续真正复用时仍需核对；当前仅比较流程。沿用已固定公开PubMedQA专家开发500题和实收23898701条MedRAG/PubMed，不扩数据、不用上一轮14条修订子集选题；500题足够做当前开发对照，不构成临床澄清评测。MIRAGE公开协议要求question-only retrieval，选项仅给最终作答，不给检索／缺口评估／查询生成链；最终7663题继续留出。后续真实实验须先固定同中文问答提示词的常规RAG对照，旧英文500结果只作历史参考。公开Accuracy／Macro-F1、双向变化、实际调用／token／延迟可评分；充分性正确率和临床澄清率没有本批公开独立标签，不能用模型自判冒充真值。clarify／stop不伪装成PubMedQA的maybe；真实实验前明确未作答与技术错误的输出／评分适配，保留全量分母，不悄悄过滤。出处与差异详见docs/benchmark_scope.md#bounded-evidence-retrieval-plan。
 
 **最新合作调整：用户指出提交同步过于频繁，今后按完整功能阶段集中提交。** 本项代码、本地验收、两组真实对照和结果分析现已完成，集中收尾；不为参数准备、单个函数、格式修正或每次本地检查分别提交。此前“每次进入下一小步前都提交”的频率要求由这次最新指令调整，详见13.9。后续同样以完整功能阶段为边界，正常提交／推送已有授权，无需反复确认。
 
@@ -1323,6 +1379,8 @@ B0 直接调用 SentenceTransformer 是已完成的历史实现；新代码从�
 用户明确反馈过：提示若太接近完整答案，就失去练习价值。解释要能帮助用户自己推导；打印语句几乎不影响练习，助手可以直接提供。
 
 ### 13.2 助手可直接处理的辅助工作
+
+2026-12-01新增要求：项目源码注释只描述代码职责、数据语义、接口约定和必要的设计原因，不出现“用户补齐／由助手准备／本轮任务写几项”等协作安排。教学指导、逐行中文解释和贡献记录放在聊天及开发文档；源码不写对话式备注，也不机械重复显而易见的语句。维护已有注释时保留代码、提示词、数据许可、来源与实际AI标注事实，历史运行快照不改。此规范优先于此前把所有逐行教学说明直接塞入源码的做法。
 
 2026-11-30用户明确要求：“以后这种检查格式的你来写吧。” 该长期授权覆盖输入类型、必需字段、空值、题号／记录重复、合法取值及参数冲突等常规格式检查，由助手直接补齐并说明位置，不再逐项安排用户编写。当前委托段包含task／limit选题准备，助手已补齐以便完整使用available_count和query_subset_ids。核心检索、证据利用、生成、评测和Agent业务判断仍由用户实现；已有真实校验应复用，不扩建无必要校验框架，不让测试偏好增加核心约束。类型不符用TypeError、值无效用ValueError，必需字典字段缺失保留原生KeyError，除非真实调用协议另有要求。新增代码继续逐行中文注释，实际模型/API/长任务仍由用户运行。
 

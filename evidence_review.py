@@ -3,7 +3,7 @@ import html  # 使用标准库解码HTML字符实体，不把正文当作HTML结
 import re  # 逐个识别完整字符实体和普通字符，以保留原始位置。
 import unicodedata  # 只识别Unicode空间分隔符类别，不做兼容字符归一化。
 from html.entities import html5  # 只解码已定义的完整命名实体，避免未知实体的部分替换。
-from time import perf_counter  # 测量每次审查调用的耗时。
+from time import perf_counter  # 测量各阶段调用的耗时。
 from tqdm import tqdm  # 显示逐题处理进度。
 from openai import APIError  # 捕获模型接口错误，沿用现有批量问答的方式。
 from pydantic import BaseModel, Field
@@ -13,6 +13,8 @@ from typing import TypedDict  # 描述状态字典包含哪些字段，以及各
 from functools import partial  # 固定节点的llm参数，留下state由图传入。
 from langgraph.graph import StateGraph, START, END  # 导入图构建器及起止标记。
 from qa_core import answer_multiple_choice, _qa_api_error_result  # 修订节点复用原单题生成和接口失败格式，不新建客户端。
+from retrieve_rrf import fuse_rankings  # 复用既有排名融合，不直接比较不同查询的BM25分数。
+from query_rewrite import rewrite_query  # 复用普通改写与缺口查询的统一接口。
 
 def _quote_text_view(text):  # 构造仅统一HTML实体和空间分隔符的比较文本，以及原始字符映射。
     characters = []  # 存放比较视图中的字符。
@@ -81,7 +83,7 @@ class AnswerReviewState(TypedDict):
     review_history: list[dict]
 
 
-class AnswerRevisionState(TypedDict):  # 外层答案修订状态，由用户按任务补齐13个字段类型。
+class AnswerRevisionState(TypedDict):  # 保存原答案、修订候选、审查结果和修订历史。
     query: str
     options: dict[str, str]
     hits: list[dict]
@@ -95,6 +97,23 @@ class AnswerRevisionState(TypedDict):  # 外层答案修订状态，由用户按
     revision_history: list[dict]
     final_result: dict | None
     stop_reason: str | None
+
+
+class EvidenceRetrievalState(TypedDict):  # 保存检索上下文、轮次和各阶段执行记录。
+    query: str
+    retrieval_query: str
+    k: int
+    retrieval_rounds: int
+    max_retrieval_rounds: int
+    hits: list[dict]
+    review_result: dict | None
+    rewrite_result: dict | None
+    retrieval_history: list[dict]
+    review_history: list[dict]
+    rewrite_history: list[dict]
+    action: str | None
+    stop_reason: str | None
+    
 
 
 def review_answer(query, options, answer, hits, *, llm, feedback=None):  # 可选接收上一轮审查反馈，单次调用仍只负责一次审查。
@@ -260,7 +279,7 @@ def choose_review_action(review_result, *, attempts, max_attempts=2):  # 决定�
     return "stop"  # 预算耗尽或没有候选的API／解析失败均停止本次审查流程。
 
 
-def choose_answer_revision_action(review_result, *, revisions, max_revisions=1):  # 根据可用审查决定是否重新作答，业务判断由用户完成。
+def choose_answer_revision_action(review_result, *, revisions, max_revisions=1):  # 根据审查结果和剩余修订预算选择下一步动作。
     if type(review_result) is not dict: raise TypeError("review_result must be a dictionary")  # 接收完整审查返回，不接收原答案或内层review。
     status = review_result["status"]  # 缺少状态时保留原生KeyError。
     if type(status) is not str: raise TypeError("review status must be a string")  # 状态类型明确检查。
@@ -270,7 +289,7 @@ def choose_answer_revision_action(review_result, *, revisions, max_revisions=1):
     if status == "ok":  # 只有可用审查才要求读取内层判断，失败审查的review可以为None。
         review = review_result["review"]  # 读取已经通过结构和引用校验的审查正文。
         if type(review) is not dict: raise TypeError("review must be a dictionary")  # 不将失败候选或未解析文本当可用判断。
-        consistency = review["answer_reason_consistent"]  # 此处仅检查类型，不替用户决定动作。
+        consistency = review["answer_reason_consistent"]  # 读取选项与理由的自洽性判断。
         if consistency is not None and type(consistency) is not bool: raise TypeError("review consistency must be a boolean or None")  # 保留True／False／未知三种含义。
     
     if status == "error":
@@ -283,6 +302,275 @@ def choose_answer_revision_action(review_result, *, revisions, max_revisions=1):
         else:
             return "revise" if revisions < max_revisions else "stop"
     
+def choose_evidence_action(review_result, *, retrieval_rounds, max_retrieval_rounds=2):  # 根据证据充分性、信息缺口和检索预算选择下一步动作。
+    if type(review_result) is not dict: raise TypeError("review_result must be a dictionary")  # 接收review_evidence的完整返回包。
+    status = review_result["status"]  # 必需字段缺失保留原生KeyError。
+    if type(status) is not str: raise TypeError("review status must be a string")  # 不把其他类型自动当状态。
+    if status not in ("ok", "error"): raise ValueError("invalid review status")  # 只接收现有评估函数的两种状态。
+    if type(retrieval_rounds) is not int or type(max_retrieval_rounds) is not int: raise TypeError("retrieval rounds must be integers")  # 布尔值不作为检索次数。
+    if retrieval_rounds < 0 or max_retrieval_rounds < 1 or retrieval_rounds > max_retrieval_rounds: raise ValueError("invalid retrieval rounds")  # 上限计算初次检索，不能超过已声明预算。
+    if status == "ok":  # 评估失败时不读取可能为None的review正文。
+        review = review_result["review"]  # 读取现有EvidenceReview结构，不接收AnswerReview。
+        if type(review) is not dict: raise TypeError("review must be a dictionary")  # 只将可用结构化评估交给路由。
+        sufficient = review["sufficient"]  # 充分性判断来自当前证据评估。
+        if type(sufficient) is not bool: raise TypeError("sufficient must be a boolean")  # 不将字符串False当作真值。
+        missing_case_facts, missing_evidence = review["missing_case_facts"], review["missing_evidence"]  # 分别读取病例事实与来源证据缺口。
+        for field_name, items in (("missing_case_facts", missing_case_facts), ("missing_evidence", missing_evidence)):  # 两个列表沿用相同格式约束。
+            if type(items) is not list: raise TypeError(f"{field_name} must be a list")  # 不把单个字符串逐字符处理。
+            if any(type(item) is not str for item in items): raise TypeError(f"{field_name} must contain strings")  # 列表元素类型不符使用TypeError。
+            if any(not item.strip() for item in items): raise ValueError(f"{field_name} contains a blank item")  # 空白内容不能作为具体缺口。
+    if status == "error": return "stop"
+    if sufficient: return "generate"
+    if missing_case_facts: return "clarify"
+    if missing_evidence and max_retrieval_rounds > retrieval_rounds: return "retrieve"
+    return "stop"
+
+
+def evidence_retrieval_node(state: EvidenceRetrievalState, *, retrieve_fn, rrf_constant=60):  # 执行一轮检索，融合原始排名并更新证据上下文。
+    if type(state) is not dict: raise TypeError("state must be a dictionary")  # TypedDict运行时仍是普通字典。
+    if not callable(retrieve_fn): raise TypeError("retrieve_fn must be callable")  # 检索器由构图层注入，不在节点内加载索引。
+    retrieval_rounds, max_retrieval_rounds = state["retrieval_rounds"], state["max_retrieval_rounds"]  # 总预算包含初次检索。
+    if type(retrieval_rounds) is not int or type(max_retrieval_rounds) is not int: raise TypeError("retrieval rounds must be integers")  # 次数不接受布尔值。
+    if retrieval_rounds < 0 or max_retrieval_rounds < 1: raise ValueError("invalid retrieval rounds")  # 初次检索前允许零轮。
+    if retrieval_rounds >= max_retrieval_rounds: raise ValueError("retrieval budget exhausted")  # 耗尽预算时不能启动新检索。
+    k = state["k"]  # 同一上限用于每次取回和最终上下文。
+    if type(k) is not int: raise TypeError("k must be an integer")  # 不自动转换字符串或布尔值。
+    if k < 1: raise ValueError("k must be positive")  # 零条不是有效检索预算。
+    retrieval_query = state["retrieval_query"]  # 读取当前实际检索表达，原query保持不动。
+    if type(retrieval_query) is not str: raise TypeError("retrieval_query must be a string")  # 检索表达必须为文本。
+    if not retrieval_query.strip(): raise ValueError("retrieval_query is blank")  # 不向索引发送空白查询。
+    if type(rrf_constant) is not int: raise TypeError("rrf_constant must be an integer")  # 在启动检索前检查融合配置。
+    if rrf_constant < 1: raise ValueError("rrf_constant must be positive")  # 沿用既有RRF参数范围。
+    history = state["retrieval_history"]  # 原始排名保存在每次检索历史中。
+    if type(history) is not list: raise TypeError("retrieval_history must be a list")  # 每次检索对应一条记录。
+    if len(history) != retrieval_rounds: raise ValueError("retrieval history length differs from retrieval rounds")  # 次数与已保存排名保持对应。
+    previous_hits = state["hits"]  # 上一版最终上下文，用于判断是否引入新证据ID。
+    if type(previous_hits) is not list: raise TypeError("hits must be a list")  # 不把其他对象当作命中列表。
+    
+    start = perf_counter()
+    raw_hits = retrieve_fn(retrieval_query, k)
+    retrieve_latency_ms = (perf_counter() - start) * 1000
+    
+    rankings = list()
+    for record in history:
+        rankings.append(record["hits"])
+    rankings.append(raw_hits)
+    
+    merged_hits = fuse_rankings(rankings, k, rrf_constant=rrf_constant)  # 融合所有原始排名，最终最多保留k条。
+    old_evidence_ids = [previous_hit['id'] for previous_hit in previous_hits]
+    
+    new_context_ids = list()
+    for merged_hit in merged_hits:
+        if merged_hit["id"] not in old_evidence_ids:
+            new_context_ids.append(merged_hit["id"])
+        
+    if not merged_hits:
+        action = "stop"
+        stop_reason = "no_evidence"
+    elif not new_context_ids:
+        action = "stop"
+        stop_reason = "no_new_evidence"
+    else:
+        action = None
+        stop_reason = None
+    
+    history_item = {  # 保存本轮实际发生的检索。
+        "round": retrieval_rounds + 1,  # 本轮编号。
+        "query": retrieval_query,  # 本轮实际搜索的表达。
+        "hits": raw_hits,  # 原始排名，供后续重新融合。
+        "context_ids": [hit["id"] for hit in merged_hits],  # 本轮最终上下文。
+        "new_context_ids": new_context_ids,  # 相比旧上下文新增的段落。
+        "retrieve_latency_ms": retrieve_latency_ms,  # 本次检索调用耗时。
+    }
+    
+    return {  # 交给LangGraph合并局部更新。
+        "hits": merged_hits,  # 更新当前证据。
+        "retrieval_rounds": retrieval_rounds + 1,  # 完成一轮检索。
+        "retrieval_history": history + [history_item],  # 创建新历史列表。
+        "review_result": None,  # 旧评估对应旧上下文，更新证据后需要重新评估。
+        "action": action,  # 继续评估或停止。
+        "stop_reason": stop_reason,  # 保留明确的停止原因。
+    }
+
+def evidence_review_node(state: EvidenceRetrievalState, *, llm):  # 评估当前证据，记录调用结果并选择后续动作。
+    if type(state) is not dict: raise TypeError("state must be a dictionary")  # TypedDict运行时使用普通字典。
+    query = state["query"]  # 充分性以原问题为准，不用补查查询替代当前任务。
+    if type(query) is not str: raise TypeError("query must be a string")  # 不自动转换其他类型。
+    if not query.strip(): raise ValueError("query is blank")  # 空白问题没有可评估的目标。
+    hits = state["hits"]  # 使用当前融合后的证据上下文。
+    if type(hits) is not list: raise TypeError("hits must be a list")  # 命中记录使用列表。
+    if not hits: raise ValueError("evidence review requires a nonempty context")  # 空上下文由检索节点直接停止。
+    retrieval_rounds, max_retrieval_rounds = state["retrieval_rounds"], state["max_retrieval_rounds"]  # 最后一轮检索仍允许评估。
+    if type(retrieval_rounds) is not int or type(max_retrieval_rounds) is not int: raise TypeError("retrieval rounds must be integers")  # 次数不接受布尔值。
+    if not 1 <= retrieval_rounds <= max_retrieval_rounds: raise ValueError("invalid retrieval rounds for evidence review")  # 评估必须在已完成且未超预算的检索之后。
+    history = state["review_history"]  # 保存每次证据评估的完整结果与用量。
+    if type(history) is not list: raise TypeError("review_history must be a list")  # 每轮上下文对应一条评估记录。
+    if len(history) != retrieval_rounds - 1: raise ValueError("evidence review history does not precede the current retrieval round")  # 防止同一轮上下文被重复评估。
+
+    review_start = perf_counter()  # 只测量本次评估调用。
+    try:
+        review_result = review_evidence(query, hits, llm=llm)
+    except APIError as exc:
+        review_result = {  # 与review_evidence使用相同结果结构。
+            "original_query": query,  # 保存出错请求对应的原问题。
+            "status": "error",  # 接口失败不能作为可用充分性判断。
+            "review": None,  # 不伪造评估正文。
+            "usage_metadata": None,  # 未获得用量时保留未知状态。
+            "response_metadata": None,  # 不编造服务端响应。
+            "error": f"{type(exc).__name__}:{exc}",  # 保存接口错误类别及原因。
+        }
+    finally:
+        review_latency_ms = (perf_counter() - review_start) * 1000  # 成功与接口失败均记录实际耗时。
+
+    action = choose_evidence_action(review_result, retrieval_rounds=retrieval_rounds, max_retrieval_rounds=max_retrieval_rounds)
+    if action in ("generate", "retrieve"): stop_reason = None
+    elif action == "clarify": stop_reason = "missing_case_facts"
+    elif action == "stop" and review_result["status"] == "error": stop_reason = "evidence_review_error"
+    elif review_result["review"]["missing_evidence"] and max_retrieval_rounds == retrieval_rounds: stop_reason = "retrieval_budget_exhausted"
+    else: stop_reason = "insufficient_evidence"
+    
+    history_item = {  # 保存本次评估及其对应的证据上下文。
+        "round": retrieval_rounds,  # 对应刚完成的检索轮次。
+        "context_ids": [hit["id"] for hit in hits],  # 本次实际评估的证据ID。
+        "review_result": review_result,  # 完整保留判断、错误与模型用量。
+        "review_latency_ms": review_latency_ms,  # 本次评估调用的耗时。
+    }
+
+    return {  # 返回需要更新的状态字段。
+        "review_result": review_result,  # 更新当前评估结果。
+        "review_history": history + [history_item],  # 保留旧记录并追加本轮评估。
+        "action": action,  # 后续图根据此动作选择路径。
+        "stop_reason": stop_reason,  # 记录需要结束流程的具体原因。
+    }
+
+
+def evidence_rewrite_node(state: EvidenceRetrievalState, *, llm):  # 根据当前证据缺口生成补查查询，避免重复检索。
+    if type(state) is not dict: raise TypeError("state must be a dictionary")  # 状态在运行时使用普通字典。
+    query = state["query"]  # 定向查询始终围绕原问题生成。
+    if type(query) is not str: raise TypeError("query must be a string")  # 不自动转换其他类型。
+    if not query.strip(): raise ValueError("query is blank")  # 空白问题没有检索目标。
+    if state["action"] != "retrieve": raise ValueError("query rewriting requires the retrieve action")  # 只有需要补查时才生成新查询。
+    retrieval_rounds, max_retrieval_rounds = state["retrieval_rounds"], state["max_retrieval_rounds"]  # 查询生成本身不增加检索轮数。
+    if type(retrieval_rounds) is not int or type(max_retrieval_rounds) is not int: raise TypeError("retrieval rounds must be integers")  # 次数不接受布尔值。
+    if not 1 <= retrieval_rounds < max_retrieval_rounds: raise ValueError("no retrieval budget for a follow-up query")  # 无预算时不产生额外模型调用。
+    review_result = state["review_result"]  # 读取当前证据上下文的完整评估。
+    if type(review_result) is not dict: raise TypeError("review_result must be a dictionary")  # 不将空结果当作可用判断。
+    if review_result["status"] != "ok": raise ValueError("query rewriting requires a usable evidence review")  # 失败评估不能提供补查依据。
+    if review_result["original_query"] != query: raise ValueError("evidence review does not match the original query")  # 防止使用其他问题的缺口。
+    review = review_result["review"]  # 缺口位于评估正文内部。
+    if type(review) is not dict: raise TypeError("review must be a dictionary")  # 不接受未解析的评估内容。
+    missing_evidence = review["missing_evidence"]  # 保留具体待查内容，不将其当作已知事实。
+    if type(missing_evidence) is not list: raise TypeError("missing_evidence must be a list")  # 与已有改写接口保持一致。
+    if not missing_evidence: raise ValueError("missing_evidence is empty")  # 没有具体缺口时不发起定向查询。
+    if any(type(item) is not str for item in missing_evidence): raise TypeError("missing_evidence must contain strings")  # 列表元素必须为文本。
+    if any(not item.strip() for item in missing_evidence): raise ValueError("missing_evidence contains a blank item")  # 空白条目不能说明补查目标。
+    retrieval_history = state["retrieval_history"]  # 重复检查使用已经实际执行过的查询。
+    if type(retrieval_history) is not list: raise TypeError("retrieval_history must be a list")  # 每次检索对应一条记录。
+    if len(retrieval_history) != retrieval_rounds: raise ValueError("retrieval history length differs from retrieval rounds")  # 已用预算应与真实检索记录一致。
+    history = state["rewrite_history"]  # 保存每次定向查询生成的结果及用量。
+    if type(history) is not list: raise TypeError("rewrite_history must be a list")  # 历史使用独立记录列表。
+    if len(history) != retrieval_rounds - 1: raise ValueError("rewrite history does not precede the current retrieval round")  # 每次补查前只生成一条查询。
+
+    rewrite_start = perf_counter()  # 只测量本次查询生成调用。
+    try:
+        rewrite_result = rewrite_query(query, llm=llm, missing_evidence=missing_evidence)
+    except APIError as exc:
+        rewrite_result = {  # 沿用现有查询改写的接口错误结构。
+            "original_query": query,  # 保存原问题。
+            "status": "error",  # 接口失败没有可用检索查询。
+            "error": f"{type(exc).__name__}: {exc}",  # 保留接口错误类别与原因。
+            "retrieval_query": None,  # 不以旧查询冒充生成成功。
+            "changed": None,  # 未取得结果，无法判断是否改变。
+            "reason": None,  # 不编造生成理由。
+            "usage_metadata": None,  # 未取得用量时保留未知状态。
+            "response_metadata": None,  # 不编造服务端响应。
+        }
+    finally:
+        rewrite_elapsed_ms = (perf_counter() - rewrite_start) * 1000  # 沿用查询改写阶段的既有耗时名称。
+
+    next_query = state["retrieval_query"]
+    if rewrite_result["status"] == "error":
+        action = "stop"
+        stop_reason = "query_rewrite_error"
+    elif any(rewrite_result["retrieval_query"].strip() == record["query"].strip() for record in retrieval_history):
+        action = "stop"
+        stop_reason = "repeated_query"
+    else:
+        action = "retrieve"
+        next_query = rewrite_result["retrieval_query"]
+        stop_reason = None
+    
+    history_item = {  # 保存本次定向查询生成的输入、结果和耗时。
+        "round": retrieval_rounds,  # 记录产生本次证据缺口的检索轮次。
+        "missing_evidence": missing_evidence,  # 保存本次生成查询所依据的缺口。
+        "rewrite_result": rewrite_result,  # 完整保留候选查询、错误与模型用量。
+        "rewrite_elapsed_ms": rewrite_elapsed_ms,  # 沿用现有查询改写阶段的耗时名称。
+    }
+
+    return {  # 更新查询生成阶段负责的状态。
+        "retrieval_query": next_query,  # 新查询可用时更新，否则保留原值。
+        "rewrite_result": rewrite_result,  # 保存最新生成结果。
+        "rewrite_history": history + [history_item],  # 追加本次记录，包括失败或重复结果。
+        "action": action,  # 继续检索或停止。
+        "stop_reason": stop_reason,  # 保存停止原因。
+    }
+
+
+def build_evidence_retrieval_graph(*, retrieve_fn, llm, rrf_constant=60):  # 编排检索、证据评估和缺口查询生成，返回可复用的执行图。
+    if not callable(retrieve_fn): raise TypeError("retrieve_fn must be callable")  # 检索器由外部注入，不在构图时加载索引。
+    if type(rrf_constant) is not int: raise TypeError("rrf_constant must be an integer")  # 融合参数不接受布尔值。
+    if rrf_constant < 1: raise ValueError("rrf_constant must be positive")  # 沿用现有排名融合参数范围。
+
+    builder = StateGraph(EvidenceRetrievalState)
+    
+    retrieve_node = partial(
+        evidence_retrieval_node,
+        retrieve_fn=retrieve_fn,
+        rrf_constant=rrf_constant
+    )
+    builder.add_node("retrieve", action=retrieve_node)
+    
+    review_node = partial(
+        evidence_review_node,
+        llm=llm
+    )
+    builder.add_node("review", action=review_node)
+    
+    rewrite_node = partial(
+        evidence_rewrite_node,
+        llm=llm
+    )
+    builder.add_node("rewrite", action=rewrite_node)
+    
+    def route_retrieval(state):
+        return "stop" if state["action"] == "stop" else "review"
+    
+    def route_action(state):
+        return state["action"]
+
+    builder.add_edge(START, "retrieve")
+    
+    retrieval_path_map = {
+        "stop": END,
+        "review": "review"
+    }
+    builder.add_conditional_edges("retrieve", route_retrieval, retrieval_path_map)
+    
+    review_path_map = {
+        "retrieve": "rewrite",
+        "generate": END,
+        "clarify": END,
+        "stop": END
+    }
+    builder.add_conditional_edges("review", route_action, review_path_map)
+    
+    rewrite_path_map = {
+        "retrieve": "retrieve",
+        "stop": END
+    }
+    builder.add_conditional_edges("rewrite", route_action, rewrite_path_map)
+    
+    return builder.compile()
 
 def _review_api_error_result(query, answer, exc):  # 复用原批量审查的接口错误结果，避免节点再次复制同一组字段。
     return {  # 只整理已发生的接口错误，不调用模型或发起重试。
@@ -363,7 +651,7 @@ def build_answer_review_graph(*, llm):
     return builder.compile()
     
 
-def answer_revision_node(state: AnswerRevisionState, *, llm, use_feedback=True):  # 反馈开关由构图层绑定，一次候选生成的业务逻辑仍由用户完成。
+def answer_revision_node(state: AnswerRevisionState, *, llm, use_feedback=True):  # 按反馈配置生成候选答案，并记录生成结果和耗时。
     if type(use_feedback) is not bool: raise TypeError("use_feedback must be a boolean")  # 开关只接受True或False，不把字符串或数字当作布尔值。
     if type(state) is not dict: raise TypeError("state must be a dictionary")  # TypedDict运行时仍是普通字典。
     revisions, max_revisions = state["revisions"], state["max_revisions"]  # 读取重新作答预算，不使用旧审查attempts。
@@ -413,7 +701,7 @@ def answer_revision_node(state: AnswerRevisionState, *, llm, use_feedback=True):
         
 
 
-def review_revised_answer_node(state: AnswerRevisionState, *, review_graph):  # 用既有审查图核验新候选，业务调用及历史更新由用户完成。
+def review_revised_answer_node(state: AnswerRevisionState, *, review_graph):  # 复用审查图评估候选答案，并关联生成与审查记录。
     if type(state) is not dict: raise TypeError("state must be a dictionary")  # 运行时状态使用普通字典。
     revisions = state["revisions"]  # 至少已有一次候选生成，才能进入后审查。
     if type(revisions) is not int: raise TypeError("revisions must be an integer")  # 不接受布尔值计数。
@@ -469,7 +757,7 @@ def review_revised_answer_node(state: AnswerRevisionState, *, review_graph):  # 
     
 
 
-def select_final_answer_node(state: AnswerRevisionState):  # 输入检查由助手准备，最终选择与两个局部返回由用户完成。
+def select_final_answer_node(state: AnswerRevisionState):  # 根据生成状态、自洽性和证据支持程度选择最终答案。
     if type(state) is not dict: raise TypeError("state must be a dictionary")  # 图状态在运行时是普通字典。
     original_result = state["original_result"]  # 完整原QA结果是保留原答案时的返回来源。
     if type(original_result) is not dict: raise TypeError("original_result must be a dictionary")  # 不从散落字段拼装原结果。
@@ -483,11 +771,11 @@ def select_final_answer_node(state: AnswerRevisionState):  # 输入检查由助�
     if review_status not in ("ok", "error"): raise ValueError("invalid review status")  # 不将未知状态默认为成功或失败。
     if review_result["original_query"] != state["query"] or review_result["original_answer"] != state["answer"]: raise ValueError("review does not match the current question and answer")  # 让当前答案和审查保持同一版本。
     if review_status == "ok":  # 仅可用审查需要内层判断字段。
-        review = review_result["review"]  # 留给用户选择逻辑读取自洽性与支持类型。
+        review = review_result["review"]  # 读取候选答案的自洽性与证据支持判断。
         if type(review) is not dict: raise TypeError("review must be a dictionary")  # 未解析内容不能用于选择。
         if review["answer_reason_consistent"] is not None and type(review["answer_reason_consistent"]) is not bool: raise TypeError("review consistency must be a boolean or None")  # 保留True／False／未知三种含义。
         if type(review["evidence_support"]) is not str: raise TypeError("evidence support must be a string")  # 支持类型沿用已有schema。
-        if review["evidence_support"] not in ("supported", "partial", "unsupported", "conflicting", "uncertain"): raise ValueError("invalid evidence support")  # 格式检查不替用户决定哪些类型可以采用。
+        if review["evidence_support"] not in ("supported", "partial", "unsupported", "conflicting", "uncertain"): raise ValueError("invalid evidence support")  # 取值校验与候选采用条件分别处理。
     revision_result = state["revision_result"]  # 无修订时为None，生成失败时仍有完整错误包。
     if revision_result is not None and type(revision_result) is not dict: raise TypeError("revision_result must be a dictionary or None")  # 区分无候选与无效类型。
     revisions = state["revisions"]  # 已完成的候选生成次数。
@@ -537,7 +825,7 @@ def select_final_answer_node(state: AnswerRevisionState):  # 输入检查由助�
 }
 
 
-def build_answer_revision_graph(*, llm, use_feedback=True):  # 整张图共用同一个反馈设置，用户将其绑定到生成节点。
+def build_answer_revision_graph(*, llm, use_feedback=True):  # 构建修订图，并将模型与反馈配置绑定到节点。
     builder = StateGraph(AnswerRevisionState)
     review_graph = build_answer_review_graph(llm=llm)
     revise_fn = partial(
@@ -586,7 +874,7 @@ def build_answer_revision_graph(*, llm, use_feedback=True):  # 整张图共用�
     
     return builder.compile()
 
-def iter_answer_revisions(answer_records, review_records, *, llm, max_revisions=1, max_review_attempts=2, use_feedback=True):  # 批量入口接收同一个反馈设置，用户将其交给构图函数。
+def iter_answer_revisions(answer_records, review_records, *, llm, max_revisions=1, max_review_attempts=2, use_feedback=True):  # 按题号关联回答与审查记录，逐题执行修订图。
     if type(use_feedback) is not bool: raise TypeError("use_feedback must be a boolean")  # 在开始批量模型调用前拒绝含糊的开关类型。
     if type(max_revisions) is not int or type(max_review_attempts) is not int: raise TypeError("revision and review budgets must be integers")  # 两类预算均不接受布尔值。
     if max_revisions < 1 or max_review_attempts < 1: raise ValueError("revision and review budgets must be positive")  # 默认一次生成、每份候选两次审查。
@@ -615,7 +903,7 @@ def iter_answer_revisions(answer_records, review_records, *, llm, max_revisions=
         if not task.strip(): raise ValueError("task is blank")  # 拒绝空任务名。
         original_result = record["result"]  # 读取完整原QA包，不只取answer正文。
         if type(original_result) is not dict: raise TypeError("original result must be a dictionary")  # 接口失败也应保留完整错误包。
-        status = original_result["status"]  # 原QA错误会由用户主体跳过图执行。
+        status = original_result["status"]  # 原问答失败的记录保留原结果并跳过修订图。
         if type(status) is not str: raise TypeError("original answer status must be a string")  # 先区分类型错误。
         if status not in ("ok", "error"): raise ValueError("invalid original answer status")  # 不默认放行未知状态。
         review_record = review_by_id[query_id]  # 缺少同题审查时保留以题号为内容的原生KeyError。
