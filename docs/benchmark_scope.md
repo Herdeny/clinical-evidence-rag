@@ -163,6 +163,12 @@ RAG唯一失败pubmedqa:25255719为APITimeoutError: Request timed out.，QA等�
 
 报告results/review_revised_answer_node_validation_01.json；preparation和review_01保留原检查时状态。检查执行实际LangGraph图，模型响应均为本地固定值，真实API／tokens0；不据此声称模型修订质量或准确率提高。下一步先同步已验收成果，再由用户写最终采用条件：成功候选的新审查可用、明确自洽、支持为supported或partial才采用，否则保留完整原结果；外层图、批量和真实评价待完成。
 
+### 2026-12-01：最终答案选择节点的本地验收
+
+用户完成select_final_answer_node，21种分支组合通过：无候选、生成失败、复审失败，以及三种自洽值和五种支持类型。仅生成成功、复审可用、明确自洽且supported／partial才选择完整候选结果；其余选择完整原结果并保留具体停止原因。partial审查标签不改，来源响应元数据不拼接，输入与旧定义保持。
+
+报告results/final_answer_selection_validation_01.json，旧准备／失败记录保留。此为纯选择逻辑的接口验收，未调用真实API或计算新QA成绩；外层图、批量保存、用户实际修订与完整500题前后比较仍待完成。
+
 ## 2026-11-27：检索语料也只采用公开发布的数据集
 
 用户已删除项目自行采集解析的v3语料，后续不恢复；检索语料同样采用原作者公开发布、来源与版本可核查的数据集。原783847片段及采集流程只保留历史，不属于当前已接入语料。撤回基于data/v3/evidence.jsonl的3题真实联调计划，没有执行或创建完整准备记录。独立PubMedQA官方开发池及500题闭卷成绩保留，MIRAGE7663继续为最终评测。

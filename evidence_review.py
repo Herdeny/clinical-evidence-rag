@@ -465,6 +465,74 @@ def review_revised_answer_node(state: AnswerRevisionState, *, review_graph):  # 
     
 
 
+def select_final_answer_node(state: AnswerRevisionState):  # 输入检查由助手准备，最终选择与两个局部返回由用户完成。
+    if type(state) is not dict: raise TypeError("state must be a dictionary")  # 图状态在运行时是普通字典。
+    original_result = state["original_result"]  # 完整原QA结果是保留原答案时的返回来源。
+    if type(original_result) is not dict: raise TypeError("original_result must be a dictionary")  # 不从散落字段拼装原结果。
+    if type(original_result["status"]) is not str: raise TypeError("original status must be a string")  # 区分类型错误与原回答失败。
+    if original_result["status"] != "ok": raise ValueError("original answer must be usable before revision selection")  # 原QA失败由批量层跳过，不进入修订选择。
+    if original_result["original_query"] != state["query"]: raise ValueError("original result belongs to a different query")  # 最终选择不能跨题。
+    review_result = state["review_result"]  # 无候选时是原审查，成功候选复审后是新审查。
+    if type(review_result) is not dict: raise TypeError("review_result must be a dictionary")  # 错误审查也应保留完整结果包。
+    review_status = review_result["status"]  # 失败审查不能读取其None的review正文。
+    if type(review_status) is not str: raise TypeError("review status must be a string")  # 状态使用字符串。
+    if review_status not in ("ok", "error"): raise ValueError("invalid review status")  # 不将未知状态默认为成功或失败。
+    if review_result["original_query"] != state["query"] or review_result["original_answer"] != state["answer"]: raise ValueError("review does not match the current question and answer")  # 让当前答案和审查保持同一版本。
+    if review_status == "ok":  # 仅可用审查需要内层判断字段。
+        review = review_result["review"]  # 留给用户选择逻辑读取自洽性与支持类型。
+        if type(review) is not dict: raise TypeError("review must be a dictionary")  # 未解析内容不能用于选择。
+        if review["answer_reason_consistent"] is not None and type(review["answer_reason_consistent"]) is not bool: raise TypeError("review consistency must be a boolean or None")  # 保留True／False／未知三种含义。
+        if type(review["evidence_support"]) is not str: raise TypeError("evidence support must be a string")  # 支持类型沿用已有schema。
+        if review["evidence_support"] not in ("supported", "partial", "unsupported", "conflicting", "uncertain"): raise ValueError("invalid evidence support")  # 格式检查不替用户决定哪些类型可以采用。
+    revision_result = state["revision_result"]  # 无修订时为None，生成失败时仍有完整错误包。
+    if revision_result is not None and type(revision_result) is not dict: raise TypeError("revision_result must be a dictionary or None")  # 区分无候选与无效类型。
+    revisions = state["revisions"]  # 已完成的候选生成次数。
+    if type(revisions) is not int: raise TypeError("revisions must be an integer")  # 布尔值不能作为次数。
+    if revisions < 0: raise ValueError("revisions cannot be negative")  # 未修订时允许零次。
+    history = state["revision_history"]  # 历史用于确认待选择的是本轮候选。
+    if type(history) is not list: raise TypeError("revision_history must be a list")  # 保持既定生成历史结构。
+    if len(history) != revisions: raise ValueError("revision history length differs from revisions")  # 每次生成对应一条记录。
+    if revision_result is None:  # 没有候选时应仍处于原答案状态。
+        if revisions != 0: raise ValueError("revision result is required after a generation attempt")  # 已生成却无结果属于状态错误。
+        if state["answer"] != original_result["answer"]: raise ValueError("current answer differs from original without a revision")  # 防止无来源答案被当作原答案。
+    else:  # 已生成的成功或失败结果都应能回查本轮历史。
+        if revisions < 1: raise ValueError("candidate requires a recorded revision attempt")  # 候选不能脱离生成记录。
+        if type(revision_result["status"]) is not str: raise TypeError("candidate status must be a string")  # 类型错误不强改成取值错误。
+        if revision_result["status"] not in ("ok", "error"): raise ValueError("invalid candidate status")  # 沿用QA成功／失败协议。
+        if revision_result["original_query"] != state["query"]: raise ValueError("candidate belongs to a different query")  # 不采用另一题的候选。
+        if type(history[-1]) is not dict: raise TypeError("last revision history item must be a dictionary")  # 后续读取本轮生成结果。
+        if history[-1]["result"] != revision_result: raise ValueError("candidate differs from last generation history")  # 确认候选来源一致。
+        if revision_result["status"] == "ok":  # 成功候选必须先经过前一个复审节点。
+            if state["answer"] != revision_result["answer"]: raise ValueError("current answer differs from reviewed candidate")  # 防止拿旧审查判断新候选。
+            review_run = history[-1]["review_run"]  # 包装节点已经写入本轮完整审查过程。
+            if review_run is None: raise ValueError("candidate must be reviewed before final selection")  # 尚未复审属于流程接线错误。
+            if type(review_run) is not dict: raise TypeError("review_run must be a dictionary")  # 不将其他类型当作审查过程。
+            if review_run["review_result"] != review_result: raise ValueError("current review differs from candidate review history")  # 最终判断与保存轨迹应对应。
+    
+    if revision_result is None: 
+        final_result = original_result
+        stop_reason = "no_revision"
+    elif revision_result["status"] == "error":
+        final_result = original_result
+        stop_reason = "revision_generation_error"
+    elif review_status == "error":
+        final_result = original_result
+        stop_reason = "revision_review_error"
+    elif review["answer_reason_consistent"] is not True:
+        final_result = original_result
+        stop_reason = "revision_consistency_not_confirmed"
+    elif review["evidence_support"] not in ("supported", "partial"):
+        final_result = original_result
+        stop_reason = "revision_evidence_not_supported"
+    else:
+        final_result = revision_result
+        stop_reason = "revision_accepted"  
+    return {  # 交给图合并两个最终选择字段。
+    "final_result": final_result,  # 保存选中的完整QA结果，包含答案、用量和响应信息。
+    "stop_reason": stop_reason,  # 保存采用候选或保留原答案的原因。
+}
+
+
 def iter_answer_reviews(answer_records, *, llm, max_attempts=2):  # 逐题执行共用审查图，保留各轮结果和整次图执行耗时。
     if type(max_attempts) is not int: raise TypeError("max_attempts must be an integer")  # 预算必须是整数，不接受布尔值。
     if max_attempts < 1: raise ValueError("max_attempts must be positive")  # 总调用上限至少为一次。
