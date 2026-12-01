@@ -1,5 +1,9 @@
 # 现在应该看哪些文件
 
+**当前任务：答案修订节点已验收，下一步写候选后审查包装节点。** AnswerRevisionState／answer_revision_node通过9项本地检查及14份冻结候选输入，反馈完整、一次生成、结果／旧审查／成本分开、输入不变、API超时未知用量和解析失败已知用量保留、预算及异常语义保持，真实API0。记录answer_revision_node_validation_01.json，旧两轮改错记录保留。下一函数在原evidence_review.py：review_revised_answer_node(state, *, review_graph)，注入已有编译审查图，新建八字段审查初态，调用一次图后把四项review_run补进末轮生成历史，再返回answer／review_result／revision_history；不增加revisions、不提前采用候选。具体数据来源与检查目标见PROJECT_CONTEXT.md第1节。
+
+**节点草稿现已准备，未提交：** 路由0651374已推送；原evidence_review.py新增AnswerRevisionState空类型与answer_revision_node输入检查／业务占位，用户写字段类型和一次生成主体。原qa_core.py新增_qa_api_error_result供旧批量与新节点共用，旧两模式错误输出逐条一致；单题函数及旧审查定义保持。5项准备检查通过但节点业务未实现，报告answer_revision_node_preparation_01.json，无真实API。具体13字段、6项历史与3项局部返回见PROJECT_CONTEXT.md首节和聊天任务说明。
+
 **当前任务：纯答案修订路由已验收，下一步用户写AnswerRevisionState与answer_revision_node。** 新路由6业务／6格式案例及499份实际审查通过，初态done478／revise14／stop7，预算用完done478／stop21，输入和旧定义保持，API0；报告answer_revision_route_validation_01.json。新状态／节点仍放原evidence_review.py，不改旧审查状态及子图；13字段与初始来源、节点6字段历史及3项局部返回均明确记录在PROJECT_CONTEXT.md第1节。节点只调用已有单题生成一次产候选，不覆盖original_result，也不立即更新当前answer／review_result；后续审查包装节点一次性更新该配对。助手只准备格式及QA API错误结果复用，核心由用户写。新草稿不混入当前路由提交，真实模型不代跑。
 
 **当前任务：QA反馈接线已验收，用户下一步写纯答案修订路由。** answer_multiple_choice通过12项本地检查及14份实际冻结候选消息渲染；无反馈中文基线保持，反馈完整、一次invoke、原输出校验／异常传播与schema保持，真实API0。报告results/answer_revision_feedback_validation_01.json，旧失败报告保留。原evidence_review.py已准备choose_answer_revision_action(review_result, *, revisions, max_revisions=1)格式检查和业务占位，用户只补revise／done／stop规则；该草稿不随已验收QA提交。明确False有剩余预算才revise，True为done，None／审查失败／不自洽且预算耗尽为stop；不改旧审查输出重试函数，不在纯路由中计数或请求模型。核心节点、图采用门控及批量仍待随后接入，真实调用仍由用户执行。

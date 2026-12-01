@@ -168,6 +168,18 @@ def answer_multiple_choice(query, options, hits, *, llm, mode="rag", feedback=No
     results["answer"] = schema_response.model_dump()
     return results
     
+def _qa_api_error_result(query, mode, exc):  # 旧批量问答与答案修订节点共用接口失败记录，不发起请求。
+    return {  # 保留原问答返回字段及未知用量语义。
+        "original_query": query,  # 保留本次请求的问题。
+        "mode": mode,  # 保留调用时实际使用的模式。
+        "status": "error",  # 接口未返回可用回答。
+        "answer": None,  # 不编造候选答案。
+        "usage_metadata": None,  # 未取得用量时保持未知，不补零。
+        "response_metadata": None,  # 不编造服务端信息。
+        "error": f"{type(exc).__name__}: {exc}",  # 沿用原错误类型及文本格式。
+    }  # 调用和计时仍由相应节点负责。
+
+
 def iter_question_answers(questions_df, *, llm, mode="rag", retrieve_fn=None, k=32):
     if questions_df.empty: raise ValueError("Questions_df is blank")
     if questions_df['id'].duplicated().any(): raise ValueError("ID is duplicated in Question_df")
@@ -194,15 +206,7 @@ def iter_question_answers(questions_df, *, llm, mode="rag", retrieve_fn=None, k=
             )
             qa_latency_ms = (perf_counter() - qa_start) * 1000
         except APIError as exc:
-            result = {
-                "original_query": question["query"],
-                "mode": mode,
-                "status": "error",
-                "answer": None,
-                "usage_metadata": None,
-                "response_metadata": None,
-                "error": f"{type(exc).__name__}: {exc}"
-            }
+            result = _qa_api_error_result(question["query"], mode, exc)  # 复用相同错误格式，未知用量和原状态保持。
             qa_latency_ms = (perf_counter() - qa_start) * 1000
         record = {
             "query_id": question["id"],

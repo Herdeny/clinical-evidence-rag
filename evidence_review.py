@@ -12,6 +12,7 @@ from langchain_core.prompts import ChatPromptTemplate
 from typing import TypedDict  # 描述状态字典包含哪些字段，以及各字段的类型。
 from functools import partial  # 固定节点的llm参数，留下state由图传入。
 from langgraph.graph import StateGraph, START, END  # 导入图构建器及起止标记。
+from qa_core import answer_multiple_choice, _qa_api_error_result  # 修订节点复用原单题生成和接口失败格式，不新建客户端。
 
 def _quote_text_view(text):  # 构造仅统一HTML实体和空间分隔符的比较文本，以及原始字符映射。
     characters = []  # 存放比较视图中的字符。
@@ -78,6 +79,23 @@ class AnswerReviewState(TypedDict):
     max_attempts: int
     review_result: dict | None
     review_history: list[dict]
+
+
+class AnswerRevisionState(TypedDict):  # 外层答案修订状态，由用户按任务补齐13个字段类型。
+    query: str
+    options: dict[str, str]
+    hits: list[dict]
+    original_result: dict
+    answer: dict
+    review_result: dict
+    revisions: int
+    max_revisions: int
+    max_review_attempts: int
+    revision_result: dict | None
+    revision_history: list[dict]
+    final_result: dict | None
+    stop_reason: str | None
+
 
 def review_answer(query, options, answer, hits, *, llm, feedback=None):  # 可选接收上一轮审查反馈，单次调用仍只负责一次审查。
     if feedback is not None:  # 首轮不提供反馈，原有调用方式继续有效。
@@ -344,6 +362,52 @@ def build_answer_review_graph(*, llm):
     builder.add_conditional_edges("review", route_review, path_map)
     return builder.compile()
     
+
+def answer_revision_node(state: AnswerRevisionState, *, llm):  # 只生成一次候选，核心调用／计时／历史由用户完成。
+    if type(state) is not dict: raise TypeError("state must be a dictionary")  # TypedDict运行时仍是普通字典。
+    revisions, max_revisions = state["revisions"], state["max_revisions"]  # 读取重新作答预算，不使用旧审查attempts。
+    if type(revisions) is not int or type(max_revisions) is not int: raise TypeError("revision counts must be integers")  # 布尔值不能当次数。
+    if revisions < 0 or max_revisions < 1: raise ValueError("invalid revision counts")  # 首次允许零次已完成修订。
+    if revisions >= max_revisions: raise ValueError("answer revision budget exhausted")  # 预算耗尽不能再启动生成。
+    history = state["revision_history"]  # 读取已有答案修订历史。
+    if type(history) is not list: raise TypeError("revision_history must be a list")  # 每次真实生成对应一条历史。
+    if len(history) != revisions: raise ValueError("revision history length differs from revisions")  # 不让计数与轨迹脱节。
+    review_result = state["review_result"]  # 输入反馈必须是当前答案的可用审查。
+    if type(review_result) is not dict: raise TypeError("review_result must be a dictionary")  # 不接受None或未解析文本。
+    if type(review_result["status"]) is not str: raise TypeError("review status must be a string")  # 区分类型错误。
+    if review_result["status"] != "ok": raise ValueError("revision node requires a usable review")  # 审查输出失败由上层停止，不拿候选当判断。
+    if type(review_result["review"]) is not dict: raise TypeError("review must be a dictionary")  # 下游生成需要结构化审查正文。
+    if review_result["original_query"] != state["query"] or review_result["original_answer"] != state["answer"]: raise ValueError("review does not match the current question and answer")  # 防止把另一题或旧版本审查喂给当前答案。
+    
+    feedback = {
+        "previous_answer": state["answer"],
+        "review": state["review_result"]["review"] 
+    }
+    
+    review_start = perf_counter()
+    try:
+        revision_result = answer_multiple_choice(state["query"], state["options"], state["hits"], llm=llm, feedback=feedback)
+    except APIError as exc:
+        revision_result = _qa_api_error_result(state["query"], "rag", exc)  # 将API失败保存为本轮生成结果。
+    finally:
+        qa_latency_ms = (perf_counter() - review_start) * 1000
+    
+    history_item = {
+        "revision": revisions + 1,
+        "feedback": feedback,
+        "input_review_result": review_result,
+        "qa_latency_ms": qa_latency_ms,
+        "review_run": None,
+        "result": revision_result
+    }
+    
+    return {  # 交给LangGraph合并这些更新，保留其他状态字段。
+        "revisions": revisions + 1,  # 完成了一次生成尝试。
+        "revision_result": revision_result,  # 保留完整候选或API错误结果。
+        "revision_history": history + [history_item],  # 旧列表加本轮记录。
+    }
+        
+
 
 def iter_answer_reviews(answer_records, *, llm, max_attempts=2):  # 逐题执行共用审查图，保留各轮结果和整次图执行耗时。
     if type(max_attempts) is not int: raise TypeError("max_attempts must be an integer")  # 预算必须是整数，不接受布尔值。

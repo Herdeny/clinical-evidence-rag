@@ -6,7 +6,19 @@
 
 ## 1. 当前应从哪里继续
 
+**最新节点验收（2026-12-01）：AnswerRevisionState与answer_revision_node已完成并通过9项本地检查及全部14份冻结候选输入。** 节点实际反馈三条消息、一次生成、三项局部更新，历史6项完整，新候选与旧input_review_result用量分开，成功可换选项或仅修理由；API超时整理为本轮error／未知用量，解析或引用校验失败保留已知用量，均计一次尝试且不内部重试。编程异常原样传播且不部分改state，预算耗尽在调用前阻止。输入／原QA完整结果保持，旧审查与路由定义AST不改；QA错误辅助源码与此前两模式回归通过版本相同，无需重复同一检查。报告results/answer_revision_node_validation_01.json，旧review_01／02保留，真实API／tokens0。尚无真实修订质量、后审查包装节点、最终采用门控、外层图或批量结果。
+
+**当前下一核心任务：在同一evidence_review.py补review_revised_answer_node(state: AnswerRevisionState, *, review_graph)。** review_graph是原build_answer_review_graph(llm=llm)返回的可调用编译图，后续由外层构建器只构建一次并通过partial注入；不存入状态，不在每题内部重新创建图或客户端。助手只准备输入检查与NotImplementedError，核心由用户写；完成当前节点验收后先提交推送，再准备此草稿。
+
+**包装节点的完整业务契约：** 从state["revision_result"]["answer"]取候选；给已有审查图新建八字段初态query／options／hits取原state、answer取候选、attempts=0、max_attempts=state["max_review_attempts"]、review_result=None、review_history=[]。一次review_graph.invoke，运行config仅设置recursion_limit=max_review_attempts+1；每轮API错误由已有审查节点处理，不再套重复API兜底。图返回后构造review_run四项：attempts、max_attempts、review_result、review_history均从本次图最终状态取。旧hist[-1]是本次候选生成历史，复制后给副本填写review_run，用history[:-1]+[副本]替换末项，不能追加第二条生成历史或原地改旧字典。
+
+**包装节点仅返回三个局部更新：** answer=候选、review_result=新图最终review_result、revision_history=末项已补review_run的新列表。即使新审查最后error，也保留完整审查包和与之对应的候选，不把它标为可用；后续门控再选择原完整QA结果。revisions不增加，revision_result／original_result／final_result／stop_reason不在这个节点改动；一次外层图调用可能含原审查子图最多两轮，审查次数独立于答案修订次数。新增成本只累计每轮生成result和review_run.review_history，不重复累计input_review_result或最终结果副本。状态13字段和已有采用策略保持，不新建入口文件。
+
+**本次包装节点验收目标：** 子图实际首轮成功与失败后修正两次的完整历史、API失败未知用量、候选与新审查身份匹配、原历史与输入不变、生成计数不变；先用真实编译图＋本地固定响应检查，不调用真实API。再继续最终选择节点和外层图连线，之后由用户单题／14题运行及完整500题评价。中文语言条件与旧成绩的对照边界继续保持。
+
 **最新验收（2026-12-01）：choose_answer_revision_action已由用户完成并通过纯路由验收。** 6条业务边界与6条自然格式异常通过；原499份实际审查在revisions=0时为done478／revise14／stop7，原QA失败1条仍外层跳过；revisions=1时done478／stop21，无继续修订。输入不变、旧函数／状态类AST不变、无API。用户使用consistency == True在严格bool／None校验后正确，不要求为检查脚本改成is True。报告results/answer_revision_route_validation_01.json，准备报告保持历史；此时仍未调用真实模型或取得答案修订成绩。
+
+**当前执行节点草稿已准备（路由0651374已推送之后）：** 原evidence_review.py已增加AnswerRevisionState的pass占位及answer_revision_node格式检查／NotImplementedError，用户仍需写13字段类型和节点主体。节点检查预算／历史长度／可用审查与当前query、answer身份一致，不调用模型。qa_core.py另新增_qa_api_error_result(query, mode, exc)，将旧iter_question_answers的内联API错误字典改为调用此函数；同一超时、固定计时下closed_book与rag逐条输出完全保持，旧单题函数和schema AST保持。evidence_review已明确导入两项QA函数，无循环依赖。5项准备检查记录results/answer_revision_node_preparation_01.json，状态为草稿而非节点完成，API0。两份源码及本段记录留本地，待用户完成节点后一起验收提交，不混入此前纯路由提交。
 
 **当前下一完整任务：在原evidence_review.py写AnswerRevisionState与answer_revision_node。** 这是外层答案修订状态，旧AnswerReviewState八字段与审查子图保持。状态共13字段：query:str、options:dict[str,str]、hits:list[dict]、original_result:dict（完整原QA结果，只读）、answer:dict（当前待评估答案，初始original_result["answer"]）、review_result:dict（当前答案完整审查，初始已保存原审查）、revisions:int=0、max_revisions:int=1、max_review_attempts:int=2、revision_result:dict|None=None、revision_history:list[dict]=[]、final_result:dict|None=None、stop_reason:str|None=None。TypedDict写类型而非这里的初始赋值；初态由随后批量入口构造。原答案／候选分离，最后final_result从原完整QA结果或新完整QA结果中选择，避免拼造模型元数据；query_id与gold不进图。
 
