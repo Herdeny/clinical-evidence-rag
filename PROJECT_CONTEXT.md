@@ -6,6 +6,18 @@
 
 ## 1. 当前应从哪里继续
 
+**最新验收（2026-12-01）：choose_answer_revision_action已由用户完成并通过纯路由验收。** 6条业务边界与6条自然格式异常通过；原499份实际审查在revisions=0时为done478／revise14／stop7，原QA失败1条仍外层跳过；revisions=1时done478／stop21，无继续修订。输入不变、旧函数／状态类AST不变、无API。用户使用consistency == True在严格bool／None校验后正确，不要求为检查脚本改成is True。报告results/answer_revision_route_validation_01.json，准备报告保持历史；此时仍未调用真实模型或取得答案修订成绩。
+
+**当前下一完整任务：在原evidence_review.py写AnswerRevisionState与answer_revision_node。** 这是外层答案修订状态，旧AnswerReviewState八字段与审查子图保持。状态共13字段：query:str、options:dict[str,str]、hits:list[dict]、original_result:dict（完整原QA结果，只读）、answer:dict（当前待评估答案，初始original_result["answer"]）、review_result:dict（当前答案完整审查，初始已保存原审查）、revisions:int=0、max_revisions:int=1、max_review_attempts:int=2、revision_result:dict|None=None、revision_history:list[dict]=[]、final_result:dict|None=None、stop_reason:str|None=None。TypedDict写类型而非这里的初始赋值；初态由随后批量入口构造。原答案／候选分离，最后final_result从原完整QA结果或新完整QA结果中选择，避免拼造模型元数据；query_id与gold不进图。
+
+**本节点的明确职责和数据流：** 仅生成一份候选，反馈字典为previous_answer=state["answer"]、review=state["review_result"]["review"]；调用现有answer_multiple_choice(state["query"], state["options"], state["hits"], llm=llm, mode="rag", feedback=feedback)一次。不重新检索，不在本节点再审查或采用候选。计时覆盖该次生成，APIError整理为相同QA协议／用量未知，其他异常自然抛出；助手随后准备_qa_api_error_result供旧批量和本节点共用，替换旧内联错误字典须验证旧输出完全一致，不换异常类型。每轮历史字典固定6项：revision（revisions+1）、feedback、input_review_result（完整输入审查，作为旧来源不可再计新增成本）、result（完整本次QA返回）、qa_latency_ms、review_run=None。返回仅revisions+1、revision_result、revision_history=history+[本轮]三项局部更新；保留state的answer和review_result目前仍成对指向旧答案，候选存在revision_result，不覆盖original_result。
+
+**后续组合方式已固定，当前不让用户一次代写所有节点：** 新候选生成成功才用已有审查图创建全新八字段审查初态（attempts0／max_attempts=max_review_attempts／空history／review_result None），不要沿用旧答案的审查重试次数。审查包装节点返回时一起更新answer=候选、review_result=新审查，并将当前revision_history末项的review_run补为实际attempts／max_attempts／review_result／review_history四项包；用新列表／字典，不原地修改状态。生成失败则留候选错误和未知用量，后续选择原original_result并标原因。最后按此前门控采用可用且明确自洽、支持为supported或partial的候选，否则保留原完整QA结果；partial仍标记。新增调用成本只累计历史result（本次生成）及review_run.review_history（本次再审查），不重复累计input_review_result或最终选中结果中的旧成本。旧原审查通过文件身份复用，不重跑原500次审查。
+
+**本轮协作边界：** 路由与对应记录验收后先提交推送，再由助手只准备新状态pass占位、节点输入检查／NotImplementedError和QA错误格式复用；核心13项类型及一次生成／计时／历史／局部返回由用户写。新格式草稿不混入已验收路由提交。无需新根目录文件、依赖、客户端或手工循环。状态与节点写好后先本地固定响应检查，真实API仍由用户终端执行；随后才接包装节点、选择门控、图和原批量入口。先前单题反馈12项与候选14份检查保持，中文语言对照边界继续有效。
+
+**下方为此前已完成单元及当时任务，当前以上方为准。**
+
 **当前验收（2026-12-01）：用户已完成answer_multiple_choice的feedback接线，12项本地检查及全部14份冻结候选输入通过。** system_text已追加用户的review_instruction，使用其原写法+=字符串即可；字典键feedback_text与模板一致。无反馈closed_book／rag两条消息及输出与当前中文HEAD逐字保持；有反馈时三条消息，上一版答案与完整审查正文实际进入第三条消息，原问题／选项／证据不改，每次一次invoke；允许保留选项或返回另一个合法选项。原解析／选项／引用ID失败仍保留用量，API及编程异常仍向外传播，没有内部重试。schema及原批量迭代器AST不变，输入不变。报告results/answer_revision_feedback_validation_01.json（12项／14候选），旧review_01失败报告保持；真实API／tokens0。这只证明单题修订消息与返回协议接通，未证明模型修订能力或QA增益，也未接图／采用门控／批量。
 
 **当前下一核心任务：在原evidence_review.py补完choose_answer_revision_action。** 助手只准备review_result／revisions／max_revisions=1参数、自然TypeError／ValueError／KeyError检查以及NotImplementedError占位，旧定义AST全部保持，见results/answer_revision_route_preparation_01.json；新函数业务尚未实现、不随已验收QA一起提交。用户仅替换该占位为纯动作判断，不调用模型、不改答案、不改旧choose_review_action。review_result是完整审查返回（已有逐题审查记录的record["result"]），不是内层review；revisions为已完成的重新作答次数，初始0，max_revisions为总修订上限1，和审查输出attempts上限2分开。

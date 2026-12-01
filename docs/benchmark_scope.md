@@ -145,6 +145,12 @@ RAG唯一失败pubmedqa:25255719为APITimeoutError: Request timed out.，QA等�
 
 结果只证明结构与消息传递通过；本轮无真实修订、采用门控、图编排或新QA成绩。旧变量接线失败报告answer_revision_feedback_review_01.json保留，成功记录为answer_revision_feedback_validation_01.json，真实API0。下一步用户写独立的choose_answer_revision_action，明确不自洽才在一次总修订预算内重新作答；审查输出是否重试继续用原路由，两个预算不混用。随后才接修订节点／再审查／原入口批量与完整500题评价。
 
+### 2026-12-01：答案修订纯路由验收
+
+用户已实现choose_answer_revision_action，6条业务边界和6类自然输入异常通过；对原499份已保存审查，零次修订时done478／revise14／stop7，原超时1题不传路由；一次预算耗尽时done478／stop21。True在预算耗尽时仍done，未知和审查失败停止，不修改输入，也不把不自洽当审查输出错误；旧函数和schema保持。记录results/answer_revision_route_validation_01.json，真实API0，尚无模型答案修订或新Accuracy。
+
+随后同模块增加外层答案修订状态和一次生成节点：原完整QA结果只读，候选单独保存，再复用原审查子图及预先声明的采用门控。历史区分本次生成、新审查与复用的旧审查来源，新增成本不重复计算旧元数据。当前任务只让用户完成状态和生成节点，未新增入口脚本或真实评测运行。
+
 ## 2026-11-27：检索语料也只采用公开发布的数据集
 
 用户已删除项目自行采集解析的v3语料，后续不恢复；检索语料同样采用原作者公开发布、来源与版本可核查的数据集。原783847片段及采集流程只保留历史，不属于当前已接入语料。撤回基于data/v3/evidence.jsonl的3题真实联调计划，没有执行或创建完整准备记录。独立PubMedQA官方开发池及500题闭卷成绩保留，MIRAGE7663继续为最终评测。

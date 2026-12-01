@@ -242,6 +242,30 @@ def choose_review_action(review_result, *, attempts, max_attempts=2):  # 决定�
     return "stop"  # 预算耗尽或没有候选的API／解析失败均停止本次审查流程。
 
 
+def choose_answer_revision_action(review_result, *, revisions, max_revisions=1):  # 根据可用审查决定是否重新作答，业务判断由用户完成。
+    if type(review_result) is not dict: raise TypeError("review_result must be a dictionary")  # 接收完整审查返回，不接收原答案或内层review。
+    status = review_result["status"]  # 缺少状态时保留原生KeyError。
+    if type(status) is not str: raise TypeError("review status must be a string")  # 状态类型明确检查。
+    if status not in ("ok", "error"): raise ValueError("invalid review status")  # 不把未知状态静默当作成功。
+    if type(revisions) is not int or type(max_revisions) is not int: raise TypeError("revision counts must be integers")  # 修订次数不接受布尔值。
+    if revisions < 0 or max_revisions < 1 or revisions > max_revisions: raise ValueError("invalid revision counts")  # 首次允许零次，但不允许超过声明预算。
+    if status == "ok":  # 只有可用审查才要求读取内层判断，失败审查的review可以为None。
+        review = review_result["review"]  # 读取已经通过结构和引用校验的审查正文。
+        if type(review) is not dict: raise TypeError("review must be a dictionary")  # 不将失败候选或未解析文本当可用判断。
+        consistency = review["answer_reason_consistent"]  # 此处仅检查类型，不替用户决定动作。
+        if consistency is not None and type(consistency) is not bool: raise TypeError("review consistency must be a boolean or None")  # 保留True／False／未知三种含义。
+    
+    if status == "error":
+        return "stop"
+    elif status == "ok":
+        if consistency is None:
+            return "stop"
+        elif consistency == True:
+            return "done"
+        else:
+            return "revise" if revisions < max_revisions else "stop"
+    
+
 def _review_api_error_result(query, answer, exc):  # 复用原批量审查的接口错误结果，避免节点再次复制同一组字段。
     return {  # 只整理已发生的接口错误，不调用模型或发起重试。
         "original_query": query,  # 保留出错调用对应的原问题。
