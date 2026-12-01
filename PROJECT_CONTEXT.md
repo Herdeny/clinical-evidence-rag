@@ -8,7 +8,9 @@
 
 **最新节点验收（2026-12-01）：AnswerRevisionState与answer_revision_node已完成并通过9项本地检查及全部14份冻结候选输入。** 节点实际反馈三条消息、一次生成、三项局部更新，历史6项完整，新候选与旧input_review_result用量分开，成功可换选项或仅修理由；API超时整理为本轮error／未知用量，解析或引用校验失败保留已知用量，均计一次尝试且不内部重试。编程异常原样传播且不部分改state，预算耗尽在调用前阻止。输入／原QA完整结果保持，旧审查与路由定义AST不改；QA错误辅助源码与此前两模式回归通过版本相同，无需重复同一检查。报告results/answer_revision_node_validation_01.json，旧review_01／02保留，真实API／tokens0。尚无真实修订质量、后审查包装节点、最终采用门控、外层图或批量结果。
 
-**当前下一核心任务：在同一evidence_review.py补review_revised_answer_node(state: AnswerRevisionState, *, review_graph)。** review_graph是原build_answer_review_graph(llm=llm)返回的可调用编译图，后续由外层构建器只构建一次并通过partial注入；不存入状态，不在每题内部重新创建图或客户端。助手只准备输入检查与NotImplementedError，核心由用户写；完成当前节点验收后先提交推送，再准备此草稿。
+**最新验收：review_revised_answer_node已通过8项本地检查。** 真实既有编译图配固定响应覆盖首轮成功、坏引用后修正成功、持续引用错误用尽两次预算、API失败未知用量、解析失败已知用量、同图复用时各候选计数／历史独立、编程异常原样传播及旧定义AST保持。每次仅返回answer／review_result／revision_history三项，原状态和历史不变，候选与审查匹配，末条生成记录补齐四项review_run，生成次数不增、final_result未提前设置。报告results/review_revised_answer_node_validation_01.json，旧preparation／review_01保留历史；真实API／tokens0，没有实际修订质量或新QA成绩。
+
+**下一核心任务：在同一evidence_review.py写select_final_answer_node(state: AnswerRevisionState)。** 包装节点验收后先提交推送，再由助手仅准备输入检查和NotImplementedError，选择逻辑由用户写。节点不接llm／review_graph、不检索或调用API，仅返回final_result／stop_reason两项。依次处理：无候选→original_result／no_revision；候选生成error→original_result／revision_generation_error；候选审查error→original_result／revision_review_error；自洽不明确为True→original_result／revision_consistency_not_confirmed；支持类型不在supported／partial→original_result／revision_evidence_not_supported；其余→完整revision_result／revision_accepted。partial标签保留，不视为医学正确性保证；前序生成、复审与旧来源元数据不改，不拼装新的QA返回包。成功候选尚未复审属于接线错误，由格式检查拒绝；原QA失败由未来批量层跳过，不进入此节点。无修订原因细节仍保留在完整原审查中。随后才连外层图、复用原入口批量，由用户跑单题／14题及完整500题计分。
 
 **包装节点的完整业务契约：** 从state["revision_result"]["answer"]取候选；给已有审查图新建八字段初态query／options／hits取原state、answer取候选、attempts=0、max_attempts=state["max_review_attempts"]、review_result=None、review_history=[]。一次review_graph.invoke，运行config仅设置recursion_limit=max_review_attempts+1；每轮API错误由已有审查节点处理，不再套重复API兜底。图返回后构造review_run四项：attempts、max_attempts、review_result、review_history均从本次图最终状态取。旧hist[-1]是本次候选生成历史，复制后给副本填写review_run，用history[:-1]+[副本]替换末项，不能追加第二条生成历史或原地改旧字典。
 

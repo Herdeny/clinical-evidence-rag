@@ -409,6 +409,62 @@ def answer_revision_node(state: AnswerRevisionState, *, llm):  # 只生成一次
         
 
 
+def review_revised_answer_node(state: AnswerRevisionState, *, review_graph):  # 用既有审查图核验新候选，业务调用及历史更新由用户完成。
+    if type(state) is not dict: raise TypeError("state must be a dictionary")  # 运行时状态使用普通字典。
+    revisions = state["revisions"]  # 至少已有一次候选生成，才能进入后审查。
+    if type(revisions) is not int: raise TypeError("revisions must be an integer")  # 不接受布尔值计数。
+    if revisions < 1: raise ValueError("a revision attempt is required before candidate review")  # 初始原答案不走这个包装节点。
+    max_review_attempts = state["max_review_attempts"]  # 使用审查预算，不使用重新作答预算。
+    if type(max_review_attempts) is not int: raise TypeError("max_review_attempts must be an integer")  # 预算类型明确。
+    if max_review_attempts < 1: raise ValueError("max_review_attempts must be positive")  # 至少允许一次审查。
+    history = state["revision_history"]  # 找到当前候选所属的生成历史。
+    if type(history) is not list: raise TypeError("revision_history must be a list")  # 保留逐轮列表结构。
+    if len(history) != revisions: raise ValueError("revision history length differs from revisions")  # 每次生成对应一条记录。
+    if type(history[-1]) is not dict: raise TypeError("revision history item must be a dictionary")  # 后续只复制最后一项。
+    if type(history[-1]["revision"]) is not int: raise TypeError("history revision must be an integer")  # 轮次序号不接受布尔值。
+    if history[-1]["revision"] != revisions: raise ValueError("last history revision differs from revisions")  # 不将审查挂到其他轮次。
+    if history[-1]["review_run"] is not None: raise ValueError("current candidate has already been reviewed")  # 已完成审查的候选不在此重复请求。
+    revision_result = state["revision_result"]  # 完整候选生成返回仍独立保存。
+    if type(revision_result) is not dict: raise TypeError("revision_result must be a dictionary")  # 不接受缺失候选。
+    if type(revision_result["status"]) is not str: raise TypeError("candidate status must be a string")  # 区分类型与取值错误。
+    if revision_result["status"] != "ok": raise ValueError("candidate generation must succeed before review")  # 生成失败由后续门控保留原答案。
+    if revision_result["original_query"] != state["query"]: raise ValueError("candidate query differs from current query")  # 不跨题审查。
+    if type(revision_result["answer"]) is not dict: raise TypeError("candidate answer must be a dictionary")  # 子图接收原MultipleChoiceAnswer字典。
+    if history[-1]["result"] != revision_result: raise ValueError("candidate result differs from last generation history")  # 确保回查的是本轮候选。
+    if not callable(getattr(review_graph, "invoke", None)): raise TypeError("review_graph must expose callable invoke")  # 只检查实际需要的编译图接口，不要求检查替身的具体类型。
+    
+    answer = revision_result["answer"]
+    review_state = {
+        "query": state["query"],
+        "options": state["options"],
+        "hits": state["hits"],
+        "answer": answer,
+        "attempts": 0,
+        "max_attempts": max_review_attempts,
+        "review_result": None,
+        "review_history": []
+    }
+    
+    final_review_state = review_graph.invoke(review_state, config = {"recursion_limit": max_review_attempts + 1})
+    review_run = {
+        "attempts": final_review_state["attempts"],
+        "max_attempts": final_review_state["max_attempts"],
+        "review_result": final_review_state["review_result"],
+        "review_history": final_review_state["review_history"]
+    }
+    
+    updated_item = dict(history[-1])  # 复制最后一条生成记录，避免修改原状态中的字典。
+    updated_item["review_run"] = review_run  # 把本次完整审查过程填入副本。
+    
+    return {  # 返回三个局部状态更新。
+        "answer": answer,  # 当前处理的答案与新审查对应。
+        "review_result": final_review_state["review_result"],  # 保存候选的完整审查结果。
+        "revision_history": history[:-1] + [updated_item],  # 用已补齐复审过程的副本替换末条生成记录。
+    }
+    
+    
+
+
 def iter_answer_reviews(answer_records, *, llm, max_attempts=2):  # 逐题执行共用审查图，保留各轮结果和整次图执行耗时。
     if type(max_attempts) is not int: raise TypeError("max_attempts must be an integer")  # 预算必须是整数，不接受布尔值。
     if max_attempts < 1: raise ValueError("max_attempts must be positive")  # 总调用上限至少为一次。
