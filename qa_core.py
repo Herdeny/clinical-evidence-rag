@@ -10,7 +10,7 @@ class MultipleChoiceAnswer(BaseModel):
     reason: str = Field(min_length=1, description="简短的回答依据")
     cited_evidence_ids: list[str] = Field(description="实际引用的证据 ID，没有引用就返回 []") # description 会被传给 llm 看吗？ # 会，帮助模型理解
 
-def answer_multiple_choice(query, options, hits, *, llm, mode="rag"):
+def answer_multiple_choice(query, options, hits, *, llm, mode="rag", feedback=None):  # 可选接收上一版答案及可用审查反馈，默认仍执行原单次问答。
     valid_str = lambda x: type(x) == str and x.strip()
     if not valid_str(query): raise ValueError(f"Invalid query: {query}")
     if type(options) != dict: raise TypeError(f"Invalid options type: {type(options)}")  # 类型错误：选项必须是字典。
@@ -43,7 +43,40 @@ def answer_multiple_choice(query, options, hits, *, llm, mode="rag"):
             "locator": locator    
         }
         evidence_payload.append(evidence)
+
+    if feedback is not None:  # 只在请求答案修订时检查新增输入，不改变原无反馈路径。
+        if type(feedback) is not dict: raise TypeError("feedback must be a dictionary")  # 修订输入使用明确的字典结构。
+        previous_answer = feedback["previous_answer"]  # 上一版答案来自原回答记录，不接收整条带元数据的记录。
+        review_feedback = feedback["review"]  # 只接收已经通过审查输出校验的review正文。
+        if type(previous_answer) is not dict: raise TypeError("previous_answer must be a dictionary")  # 原答案应有选项、理由及引用列表。
+        if type(review_feedback) is not dict: raise TypeError("feedback review must be a dictionary")  # 不把模型未解析文本当作结构化审查。
+        if type(previous_answer["answer_choice"]) is not str: raise TypeError("previous answer choice must be a string")  # 不自动转换选项键。
+        if previous_answer["answer_choice"] not in options: raise ValueError("unknown previous answer choice")  # 上轮选项仍须属于同一道题。
+        if type(previous_answer["reason"]) is not str: raise TypeError("previous answer reason must be a string")  # 原理由必须可供核对。
+        if not previous_answer["reason"].strip(): raise ValueError("previous answer reason is blank")  # 拒绝只有空白的理由。
+        if type(previous_answer["cited_evidence_ids"]) is not list: raise TypeError("previous answer citations must be a list")  # 沿用既有答案结构。
+        for evidence_id in previous_answer["cited_evidence_ids"]:  # 原答案引用只能来自当前这份证据。
+            if type(evidence_id) is not str: raise TypeError("previous answer citation ID must be a string")  # ID保持原类型。
+            if evidence_id not in seen: raise ValueError("unknown previous answer citation")  # 不将其他题的引用带入修订。
+        consistency = review_feedback["answer_reason_consistent"]  # 此处只检查类型，是否触发修订留给图路由。
+        if consistency is not None and type(consistency) is not bool: raise TypeError("review consistency must be a boolean or None")  # 未知与False明确区分。
+        support = review_feedback["evidence_support"]  # 保留已有审查枚举。
+        if type(support) is not str: raise TypeError("review evidence support must be a string")  # 类型错误不伪装成未知枚举值。
+        if support not in ("supported", "partial", "unsupported", "conflicting", "uncertain"): raise ValueError("invalid review evidence support")  # 不在格式层新增业务分类。
+        if type(review_feedback["issues"]) is not list: raise TypeError("review issues must be a list")  # 问题描述保留为列表。
+        if any(type(issue) is not str for issue in review_feedback["issues"]): raise TypeError("review issues must contain strings")  # 与既有schema的字符串列表一致。
+        if type(review_feedback["reason"]) is not str: raise TypeError("review reason must be a string")  # 审查理由必须为文本。
+        if not review_feedback["reason"].strip(): raise ValueError("review reason is blank")  # 不接收无解释的审查。
+        if type(review_feedback["evidence_quotes"]) is not list: raise TypeError("review evidence quotes must be a list")  # 沿用既有原文引用列表。
+        if support == "supported" and not review_feedback["evidence_quotes"]: raise ValueError("supported review requires an evidence quote")  # 与上游可用审查约定保持一致。
+        for quote in review_feedback["evidence_quotes"]:  # 引用字段的基本格式在调用模型前检查。
+            if type(quote) is not dict: raise TypeError("review evidence quote must be a dictionary")  # 不隐式接受其他对象。
+            if type(quote["evidence_id"]) is not str: raise TypeError("review evidence ID must be a string")  # 保留引用ID类型。
+            if quote["evidence_id"] not in seen: raise ValueError("unknown review evidence ID")  # 审查引用必须属于本题证据。
+            if type(quote["quote"]) is not str: raise TypeError("review quote must be a string")  # 原文引用必须是字符串。
+            if not quote["quote"].strip(): raise ValueError("review quote is blank")  # 拒绝空白引用。
         
+
     option_text = json.dumps(options, ensure_ascii=False)
     context_text = json.dumps(evidence_payload, ensure_ascii=False)
     base_instruction = """
@@ -66,12 +99,18 @@ def answer_multiple_choice(query, options, hits, *, llm, mode="rag"):
         """
     system_text = base_instruction + '\n' + mode_instruction
     
+    if feedback is not None:
+        review_instruction = """
+        根据原问题、选项和证据，重新核对上一版答案及审查指出的问题。
+        审查反馈也可能有误，应依据证据判断。
+        可以修改选项、修改理由，也可以保留有依据的答案，不要求强制换选项。
+        """
+        system_text += review_instruction
+        
     prompts = ChatPromptTemplate.from_messages([
         ("system", "{system_text}"),
-        ("human", "问题：{query}\n选项：{option_text}\n证据：{context_text}")
-
+        ("human", "问题：{query}\n选项：{option_text}\n证据：{context_text}")  # 输入标签使用中文，变量名和原始内容保持。
     ])
-
     
     structured_llm = llm.with_structured_output(
         schema=MultipleChoiceAnswer,
@@ -79,7 +118,14 @@ def answer_multiple_choice(query, options, hits, *, llm, mode="rag"):
         include_raw=True
     )
     
-    messages = prompts.invoke({"system_text": system_text, "query": query, "option_text": option_text, "context_text": context_text})
+    prompts_inputs = {"system_text": system_text, "query": query, "option_text": option_text, "context_text": context_text}
+    
+    if feedback is not None:
+        feedback_text = json.dumps(feedback, ensure_ascii=False)
+        prompts.append(("human", "反馈：{feedback_text}"))
+        prompts_inputs["feedback_text"] = feedback_text
+    
+    messages = prompts.invoke(prompts_inputs)
     responses = structured_llm.invoke(messages)
     
     raw_response = responses["raw"]

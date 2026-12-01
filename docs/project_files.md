@@ -1,5 +1,11 @@
 # 现在应该看哪些文件
 
+**当前任务：QA反馈接线已验收，用户下一步写纯答案修订路由。** answer_multiple_choice通过12项本地检查及14份实际冻结候选消息渲染；无反馈中文基线保持，反馈完整、一次invoke、原输出校验／异常传播与schema保持，真实API0。报告results/answer_revision_feedback_validation_01.json，旧失败报告保留。原evidence_review.py已准备choose_answer_revision_action(review_result, *, revisions, max_revisions=1)格式检查和业务占位，用户只补revise／done／stop规则；该草稿不随已验收QA提交。明确False有剩余预算才revise，True为done，None／审查失败／不自洽且预算耗尽为stop；不改旧审查输出重试函数，不在纯路由中计数或请求模型。核心节点、图采用门控及批量仍待随后接入，真实调用仍由用户执行。
+
+**下方接线失败与翻译时的空分支为历史状态，以本节首段为准。**
+
+**当前复查：qa_core.py已可导入，答案修订还有两处待修正。** review_instruction没有追加到system_text；模板使用feedback_text，输入字典却使用feedback，实际KeyError发生在模型调用前。无反馈两模式与当前中文基线保持。助手只读检查并记录answer_revision_feedback_review_01.json，未改核心／发起API；当前改错阶段，不提交、不继续节点。下方此前“空分支不可导入”仅为历史状态。
+
 **最新修改：项目自写提示词已按用户要求统一中文。** 问答、改写、审查与充分性评估，Embedding／重排显式任务指令及对应检索标签／长度诊断已翻译；原资料、字段、枚举与Qwen协议标记保持。六条消息路径及14项缓存／重排本地检查通过，真实API／模型加载0。qa_core.py有用户正在写的空feedback分支，整份工作区暂不能导入，已保留；仅文案版本另行验证／提交，未代写答案修订业务。继续下方任务时以新中文基础提示词为准；旧成绩保留原提示词身份，不声称中文化后效果相同。
 
 **当前唯一核心任务（2026-12-01）：用户在原qa_core.py的answer_multiple_choice接入答案修订反馈。** 助手已准备feedback=None参数、格式检查及NotImplementedError占位，未提交这份未完成代码；用户写条件修订指令、第三条human反馈消息、prompt_inputs接线，保持原schema／返回／一次invoke。feedback仅previous_answer（原回答result.answer）和review（同题可用审查result.review）；原question／options／hits不变，gold不传模型。6项本地准备检查通过，含两种原模式逐字消息和输出保持、全部492份可用反馈格式；真实修订API0。研究已核对Self-Refine、ICLR自纠限制与作者许可，详见PROJECT_CONTEXT.md第1节及benchmark_scope。后续才接答案修订节点／再审查／批量：初版仅14条明确不自洽触发，最多修订一次，候选与原答案分存，并回到完整500题评价错→对和对→错；证据定向补查在此之后，尚未实现。不新增入口文件、不复制问答函数、不把审查输出可用性当答案纠错。

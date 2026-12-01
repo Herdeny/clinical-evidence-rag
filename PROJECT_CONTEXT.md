@@ -6,6 +6,18 @@
 
 ## 1. 当前应从哪里继续
 
+**当前验收（2026-12-01）：用户已完成answer_multiple_choice的feedback接线，12项本地检查及全部14份冻结候选输入通过。** system_text已追加用户的review_instruction，使用其原写法+=字符串即可；字典键feedback_text与模板一致。无反馈closed_book／rag两条消息及输出与当前中文HEAD逐字保持；有反馈时三条消息，上一版答案与完整审查正文实际进入第三条消息，原问题／选项／证据不改，每次一次invoke；允许保留选项或返回另一个合法选项。原解析／选项／引用ID失败仍保留用量，API及编程异常仍向外传播，没有内部重试。schema及原批量迭代器AST不变，输入不变。报告results/answer_revision_feedback_validation_01.json（12项／14候选），旧review_01失败报告保持；真实API／tokens0。这只证明单题修订消息与返回协议接通，未证明模型修订能力或QA增益，也未接图／采用门控／批量。
+
+**当前下一核心任务：在原evidence_review.py补完choose_answer_revision_action。** 助手只准备review_result／revisions／max_revisions=1参数、自然TypeError／ValueError／KeyError检查以及NotImplementedError占位，旧定义AST全部保持，见results/answer_revision_route_preparation_01.json；新函数业务尚未实现、不随已验收QA一起提交。用户仅替换该占位为纯动作判断，不调用模型、不改答案、不改旧choose_review_action。review_result是完整审查返回（已有逐题审查记录的record["result"]），不是内层review；revisions为已完成的重新作答次数，初始0，max_revisions为总修订上限1，和审查输出attempts上限2分开。
+
+**新路由的固定规则与顺序：** 审查status=error→stop，不读取其None的review；status=ok且answer_reason_consistent is True→done，即使已用完修订预算也能完成；None→stop，保留未知；明确False且revisions<max_revisions→revise；明确False但预算耗尽→stop。partial本身不触发修订，初版只处理明确不自洽；done仅表示无需继续因不自洽而重新作答，候选是否采用仍由后续生成校验／新审查／证据支持门控决定。现有审查输出重试仍由旧choose_review_action处理，不能把不自洽改成status=error来借用旧重试。表格验收在聊天中提供：False+0/1→revise，False+1/1→stop，True+0/1或1/1→done，None→stop，审查error→stop。函数无副作用，不增计数，后续答案修订节点才执行一次生成并增计。
+
+**随后路线保持：** 纯路由完成后，在现有LangGraph模块增加答案修订节点并复用原审查子图；保存原答案、候选及逐轮用量，再在原入口接批量及既定采用门控。真实单题／14题由用户可见终端运行，最终完整500题计分。14题按旧冻结审查选中，不按gold选中；语言变化的系统对照边界沿用下方记录。助手负责格式／保存，核心仍用户写，不新增根目录脚本或新mode。
+
+**以下改错／翻译时的状态仅保留历史，当前任务以上方为准。**
+
+**最新复查（2026-12-01，答案修订改错阶段）：** 用户已写出review_instruction、第三条human反馈和prompts_inputs，qa_core.py已可导入，先前空分支状态已过期。当前两处待用户修正：review_instruction仅赋值而未加入system_text，AST读取次数0；模板占位符为feedback_text，实际字典却写prompts_inputs["feedback"]，真实固定响应检查在模板阶段抛KeyError('feedback_text')，模型invoke为0。原closed_book／rag无反馈路径输出和两条消息与当前已提交中文基线逐字保持。报告results/answer_revision_feedback_review_01.json保留本次needs_revision状态；助手未修改核心、未调用真实API，普通接线错误不录为工程面试案例。本轮只需把修订字符串追加进system_text，并将字典键统一为feedback_text，再复查；不提交或接下一节点。
+
 **用户最新要求及当前状态（2026-12-01）：项目自写提示词统一中文，已完成翻译，答案修订仍由用户继续写。** 本轮只翻译问答／改写的任务说明、审查／充分性评估的输入标签，并保留用户此前已译成中文的充分性系统指令；Embedding／Qwen重排显式任务指令也已中文化，旧CT入口及两处长度诊断前缀／报告标签同步。字段名、枚举、Qwen的Instruct:／Query:输入标记、模型名与第三方模型原生聊天模板保持；英文题目／选项／证据及旧结果／缓存原件不翻译、不改写。源码共9份，不新增生产脚本或提示词配置实体。改变任务指令可能改变新输出和检索排序，不能沿用旧结果冒充中文提示词实测。
 
 **正在编辑的QA草稿与提交范围必须区分：** 用户已去掉此前NotImplementedError并开始写if feedback is not None分支，当前该分支仍空（约102行），工作区qa_core.py因此暂时不能整体导入。本轮没有重新插入占位、补pass或代写修订逻辑；提示词仅作局部替换。问答翻译单独基于已完成HEAD构造仅文案改变的可执行候选，验证并只提交这部分，feedback参数／检查／未完成分支继续保留本地，不混入提交。其他提示词在真实当前源码上检查。results/prompt_language_zh_01_validation.json如实记录六条消息路径、14项缓存／重排本地检查及QA草稿限制；真实API／模型加载0。单元检查首次按模块名启动重排检查因既有fixture顶层导入失败，改用unittest discover后6项通过，未为检查修改核心或测试源码。
