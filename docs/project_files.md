@@ -1,6 +1,6 @@
 # 现在应该看哪些文件
 
-**真实联调已通过，当前等待用户完整500题对照。** pubmedqa_answer_revision_smoke_6_01实际6输出／1题触发、1生成＋1复审，A改B与公开标签一致，候选自洽且partial，4条exact引用可回查；新增29634 tokens，CLI7.81s／RSS320460KiB／退出0。原来源、反馈、用量、评分及日志指纹核对通过，报告同名前缀_validation.json，助手API0。六题仅联调。先同步记录，再用户运行pubmedqa_answer_revision_dev_500_01，去掉limit处理500条／14题新调用，原失败保留，不拼smoke结果；完整质量与退步情况待评测，中文修订和旧英文基础提示词条件差异继续说明。
+**完整500题修订已验收，当前收尾负结果并规划无反馈对照。** pubmedqa_answer_revision_dev_500_01输出500条，14题28新调用、12采用2拒绝，4错转对／4对转错，原／最终均384／500；Macro-F1 0.616550→0.616493，新增421039 tokens，67引用可回查。14题原参考论文都已检入，4退步均过自洽门控且1条supported；不能只归因漏检。触发题平均7.373秒，CLI1:45.13，报告同名前缀_validation.json；旧smoke和原件保持，助手API0。详情及14题表见benchmark_scope.md#answer-revision-dev-500，ENG-030追加真实工程复盘。修订保留可选、当前核心不改；下一项是同中文条件的无反馈重答对照，开关及实验尚未实现／运行，最终MIRAGE仍未使用。
 
 **此前已验收：答案修订节点。** AnswerRevisionState／answer_revision_node通过9项本地检查及14份冻结候选输入，反馈完整、一次生成、结果／旧审查／成本分开、输入不变、API超时未知用量和解析失败已知用量保留、预算及异常语义保持，真实API0；7fb41d9已推送。记录answer_revision_node_validation_01.json，旧两轮改错记录保留。最终选择节点只返回final_result／stop_reason，明确自洽且supported或partial才采用成功候选，其余保留完整原结果；具体顺序、字段来源与验收目标见PROJECT_CONTEXT.md第1节。
 
