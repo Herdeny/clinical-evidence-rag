@@ -533,6 +533,54 @@ def select_final_answer_node(state: AnswerRevisionState):  # 输入检查由助�
 }
 
 
+def build_answer_revision_graph(*, llm):  # 用户在同一模块连接已验收的修订、复审和最终选择节点。
+    builder = StateGraph(AnswerRevisionState)
+    review_graph = build_answer_review_graph(llm=llm)
+    revise_fn = partial(
+        answer_revision_node,
+        llm=llm    
+    )
+    review_fn = partial(
+        review_revised_answer_node,
+        review_graph = review_graph
+    )
+
+    builder.add_node("revise", revise_fn)
+    builder.add_node("review", review_fn)
+    builder.add_node("select", select_final_answer_node)
+    
+    def route_revision(state):
+        return choose_answer_revision_action(state["review_result"], revisions=state["revisions"], max_revisions=state["max_revisions"])
+    
+    def route_after_generation(state):
+        if state["revision_result"]["status"] == "ok":
+            return "review"
+        else:
+            return "select"
+
+    start_path_map = {
+        "revise": "revise",
+        "done": "select",
+        "stop": "select"
+    }
+    builder.add_conditional_edges(START, route_revision, start_path_map)
+    
+    review_path_map = {
+        "revise": "revise",
+        "done": "select",
+        "stop": "select"
+    }
+    builder.add_conditional_edges("review", route_revision, review_path_map)
+    
+    revise_path_map = {
+        "review": "review",
+        "select": "select"
+    }
+    builder.add_conditional_edges("revise", route_after_generation, revise_path_map)
+    builder.add_edge("select", END)
+    
+    return builder.compile()
+
 def iter_answer_reviews(answer_records, *, llm, max_attempts=2):  # 逐题执行共用审查图，保留各轮结果和整次图执行耗时。
     if type(max_attempts) is not int: raise TypeError("max_attempts must be an integer")  # 预算必须是整数，不接受布尔值。
     if max_attempts < 1: raise ValueError("max_attempts must be positive")  # 总调用上限至少为一次。
