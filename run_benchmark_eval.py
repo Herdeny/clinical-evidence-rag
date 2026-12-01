@@ -14,8 +14,8 @@ from benchmark_data import load_beir_dataset, load_mirage_dataset
 from benchmark_eval import evaluate_beir_retrieval, evaluate_query_rewrite_retrieval, evaluate_multiple_choice
 from embedding_index import prepare_document_embeddings
 from embedding_adapter import build_embedding_model
-from evidence_review import iter_answer_reviews
-from retrieval_results_io import save_beir_results, save_qa_results, save_answer_review_results
+from evidence_review import iter_answer_reviews, iter_answer_revisions  # 原审查与复用旧审查的答案修订分别使用对应迭代器。
+from retrieval_results_io import save_beir_results, save_qa_results, save_answer_review_results, save_answer_revision_results  # 共用已有保存底座，修订成本与评分有单独汇总。
 from retrieve_bm25 import build_bm25, retrieve_bm25, load_lucene_bm25, retrieve_lucene_bm25
 from retrieve_core import retrieve
 from retrieve_rrf import retrieve_rrf
@@ -344,11 +344,13 @@ def main_qa(config_dir, benchmark_path,
         if searcher is not None:
             searcher.close()
 
-def main_answer_review(config_dir, answers_path, *, model_name, task=None, limit=None, run_name=None):
+def main_answer_review(config_dir, answers_path, *, model_name, task=None, limit=None, run_name=None, reviews_path=None, benchmark_path=None):  # 在原入口按是否提供旧审查文件选择处理方式。
     from importlib.metadata import version  # 记录实际图框架版本，不读取密钥或环境变量。
+    if (reviews_path is None) != (benchmark_path is None): raise ValueError("revision requires both reviews_path and benchmark_path")  # 修订必须同时具备旧审查和离线评分题库。
     root = Path(__file__).resolve().parent
     max_attempts = 2  # 本轮固定总调用预算，同一个值用于编排和公开元数据。
-    run_name = run_name if run_name else f"answer_review_{task or 'all'}_{model_name}"  # 显式名称优先，沿用约定的默认名称。
+    name_prefix = "answer_revision" if reviews_path is not None else "answer_review"  # 原审查默认名保持，修订使用独立可解释前缀。
+    run_name = run_name if run_name else f"{name_prefix}_{task or 'all'}_{model_name}"  # 显式名称优先，不增加必填参数或时间戳。
     check_output_paths(root / "results", (run_name,))  # 提前检查本轮三份输出，单元素元组需要逗号。
     answer_records = []  # 收集原回答记录。
     source_digest = hashlib.sha256()  # 为整份输入文件计算指纹。
@@ -389,6 +391,23 @@ def main_answer_review(config_dir, answers_path, *, model_name, task=None, limit
     if len(query_subset_ids) != len(set(query_subset_ids)):  # 每道题只对应一条原回答记录。
         raise ValueError("duplicate query_id in selected answer records")  # 在任何审查调用前拒绝重复题号。
 
+    if reviews_path is not None:  # 仅修订分支复用第二份旧审查文件。
+        review_records = []  # 保留全量旧审查，迭代器按选中题号查找。
+        review_digest = hashlib.sha256()  # 指纹覆盖整份旧审查原始字节。
+        with reviews_path.open("rb") as stream:  # 按物理行读取JSONL，不拆正文Unicode分隔符。
+            for line in stream:  # 空白行也计入文件身份。
+                review_digest.update(line)  # 与实际读取的同一份字节计算摘要。
+                if line.strip(): review_records.append(json.loads(line))  # 不重新运行原审查。
+        if not review_records: raise ValueError("review records are empty")  # 空旧审查不能驱动修订。
+        if any(type(record) is not dict for record in review_records): raise TypeError("each review record must be a dictionary")  # 所有记录应保留结构化外层信息。
+        benchmark_digest = hashlib.sha256(benchmark_path.read_bytes()).hexdigest()  # 固定本轮离线评分题库身份。
+        questions_df, gold_answers = load_mirage_dataset(benchmark_path, task=task)  # 继续使用现有公开题库适配器。
+        questions_df = questions_df.set_index("id", drop=False, verify_integrity=True).loc[query_subset_ids].reset_index(drop=True)  # 按原回答实际选中题号和顺序取题，不再独立截取前N题。
+        gold_answers = {query_id: gold_answers[query_id] for query_id in query_subset_ids}  # gold只留在离线评分回调需要的集合。
+        for record, question in zip(answer_records, questions_df.to_dict(orient="records")):  # 在客户端构造前核对同题身份。
+            if record["task"] != question["task"] or record["result"]["original_query"] != question["query"] or record["options"] != question["options"]: raise ValueError("saved answer differs from benchmark task, query or options")  # 不对不同题干或选项的结果评分。
+        max_revisions = 1  # 本阶段固定最多重新作答一次，与原审查预算分开。
+
     llm, llm_config = build_llm(  # 整批共用一个客户端，并取得公开配置。
     config_dir,  # 使用调用方指定的配置目录。
     model_name,  # 使用调用方选择的模型配置键。
@@ -400,6 +419,7 @@ def main_answer_review(config_dir, answers_path, *, model_name, task=None, limit
     "run_benchmark_eval.py",  # 本轮入口。
     "retrieval_results_io.py",  # 流式保存和统计。
 )  # 在开始审查前计算这些文件的指纹。
+    if reviews_path is not None: source_files += ("qa_core.py", "benchmark_data.py", "benchmark_eval.py")  # 修订额外涉及生成、题库读取和评分，完整记录其源码身份。
 
     config = {  # 保存公开参数和输入身份。
         **llm_config,  # 展开公共函数返回的五个模型配置字段。
@@ -421,6 +441,27 @@ def main_answer_review(config_dir, answers_path, *, model_name, task=None, limit
             for filename in source_files  # 遍历本轮使用的三个模块。
         },  # 不放入客户端实例或密钥。
     }  # 随后交给保存函数。
+
+    if reviews_path is not None:  # 助手只准备读取与公开元数据，用户补本分支的核心连接。
+        config.pop("review_control")  # 此分支执行修订图，不把旧单纯审查控制写作本轮实际设置。
+        config.update({  # 增量记录两份冻结输入、题库及实际预算。
+            "source_review_results_path": str(reviews_path.resolve()),  # 旧审查文件绝对路径。
+            "source_review_results_sha256": review_digest.hexdigest(),  # 已读取旧审查的完整SHA。
+            "benchmark_path": str(benchmark_path.resolve()),  # 评分使用的公开题库路径。
+            "benchmark_sha256": benchmark_digest,  # 题库内容身份。
+            "revision_control": {  # 只记录公开设置，不放客户端、环境或gold内容。
+                "framework": "langgraph",  # 实际执行已经验收的修订图。
+                "framework_version": version("langgraph"),  # 本轮安装版本。
+                "max_revisions": max_revisions,  # 与用户传给迭代器的生成预算一致。
+                "max_review_attempts": max_attempts,  # 与传给迭代器的每候选审查预算一致。
+                "outer_recursion_limit": 2 * max_revisions + 2,  # 沿用已实测通过的外层图步数公式。
+                "trigger": "usable initial review with answer_reason_consistent == False",  # 不根据标准答案选择触发题。
+                "latency_scope": "graph.invoke wall time per usable-original question",  # 包含零调用题的图路由开销。
+            },  # 原单纯审查分支继续使用原review_control。
+        })  # 不更改原回答和旧审查文件。
+        score_fn = partial(evaluate_multiple_choice, questions_df, gold_answers)
+        records = iter_answer_revisions(answer_records, review_records, llm=llm, max_revisions=max_revisions, max_review_attempts=max_attempts)
+        return save_answer_revision_results(records, score_fn=score_fn, config=config, run_name=run_name, result_dir= root / "results")
     
     records = iter_answer_reviews(answer_records, llm=llm, max_attempts=max_attempts)  # 创建图批量生成器，调用预算与记录一致。
     return save_answer_review_results(  # 保存函数逐题消费生成器时，才执行审查。
@@ -445,7 +486,8 @@ if __name__ == "__main__":
     parser.add_argument("--run-name") # 指定本次结果名称
     
     parser.add_argument("--benchmark", type=Path, default=None) # QA 题库路径，同时决定是否进入 QA 分支
-    parser.add_argument("--answer-results", type=Path, default=None, help="审查已保存的回答JSONL")  # 指定原回答记录文件，供审查分支使用。
+    parser.add_argument("--answer-results", type=Path, default=None, help="审查或修订已保存的回答JSONL")  # 原回答路径继续沿用现有参数。
+    parser.add_argument("--review-results", type=Path, default=None, help="复用已保存的审查JSONL执行答案修订")  # 第二份输入存在时才进入新增修订分支。
     parser.add_argument("--model-name", default="deepseek_flash") # 选择已有 LLM 配置
     parser.add_argument("--task", default=None) # 选择子任务，例如 pubmedqa, 默认读取全部任务
     parser.add_argument("--limit", type=int, default=None) # 可选题数上限，默认处理全部选中题目
@@ -457,7 +499,9 @@ if __name__ == "__main__":
     
                             
     args = parser.parse_args()
-    if args.answer_results is not None and args.benchmark is not None:  # 原回答审查与读取题库生成答案是两个不同任务。
+    if args.review_results is not None and (args.answer_results is None or args.benchmark is None):  # 修订使用原回答、旧审查和公开评分题库三份输入。
+        parser.error("--review-results requires --answer-results and --benchmark")  # 在创建客户端或写文件前拒绝不完整参数。
+    if args.review_results is None and args.answer_results is not None and args.benchmark is not None:  # 原单纯审查与直接题库生成的旧互斥关系保持。
         parser.error("--answer-results and --benchmark cannot be used together")  # 显示参数用法并以标准命令行错误退出。
 
     method = args.method
@@ -478,8 +522,9 @@ if __name__ == "__main__":
     mode = args.mode
     
     if answer_results_path is not None:
-        summary = main_answer_review(config_dir, answer_results_path, model_name=model_name, task=task, limit=limit, run_name=run_name)
-        print(json.dumps({key: summary[key] for key in ("review", "generation", "latency")}, ensure_ascii=False, indent=2))  # 只显示审查统计、用量和耗时，逐题内容保存在文件中。
+        summary = main_answer_review(config_dir, answer_results_path, model_name=model_name, task=task, limit=limit, run_name=run_name, reviews_path=args.review_results, benchmark_path=benchmark)  # 复用原入口，新增输入均为可选关键字参数。
+        summary_keys = ("original_metrics", "metrics", "comparison", "revision", "generation", "latency") if args.review_results is not None else ("review", "generation", "latency")  # 修订显示前后评分，原审查显示字段保持。
+        print(json.dumps({key: summary[key] for key in summary_keys}, ensure_ascii=False, indent=2))  # 逐题原始内容仍由保存函数写入JSONL。
     elif benchmark:
         summary = main_qa(  # 调用已经完成的QA入口。
                     config_dir,  # 公开配置目录，已经由argparse转换为Path。

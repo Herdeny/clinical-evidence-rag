@@ -18,7 +18,9 @@
 
 **最新辅助验收：save_answer_revision_results已由助手完成并通过11项本地检查。** 位于原retrieval_results_io.py，复用原_save_streamed_results；旧保存定义AST保持，核心不改。只累计历史中的新生成及每轮候选审查，已知失败用量保留、API未知不补零，旧来源／最终副本不重计。实际临时落盘保留原失败题、Unicode正文、全轨迹及输出SHA；同名保护在消费生成器之前，中途错误保留已写行、标failed且原样抛异常，不提前评分。score_fn复用原evaluate_multiple_choice两次，按题号比较错转对／对转错与选项／理由变化。非医疗接口夹具5题含8次固定调用（4生成4审查、7已知1未知、示例tokens105），双向变化各1；这不是公开benchmark或模型成绩。零调用、全未知、矛盾历史和旧定义保持也通过。报告results/answer_revision_io_validation_01.json，临时输出自动清理，真实API／tokens0。b13d31e已同步迭代器；先同步保存辅助再准备入口接线。
 
-**下一核心任务：用户在原main_answer_review内接修订分支，不新建main或脚本。** 原函数新增reviews_path=None／benchmark_path=None关键字参数，CLI使用--review-results；有第二份审查文件时同时指定--answer-results及现有--benchmark作离线评分。助手准备文件读取／指纹、原任务与limit筛选、benchmark题号／题干／选项身份核验、公开运行配置及参数格式；核心分支由用户创建partial(evaluate_multiple_choice, questions_df, gold_answers)、调用iter_answer_revisions，再交save_answer_revision_results，均使用已存在的llm及传入预算。gold只留评分回调不进图。原单纯审查路径及--config／--model-name／可选run_name约定保持，修订默认名answer_revision_{task或all}_{model_name}。真实单题／14条新调用及同一500题前后评价仍待用户终端执行。
+**最新验收：原main_answer_review的修订分支已接通并通过7项本地入口检查。** 用户完成评分partial、修订生成器及return保存函数；整批500条冻结输入通过真实入口／图／保存／原评分回调，14题共28次固定响应，原超时题保留，不落入旧审查，不重跑原500次调用。实际CLI前6条输入只触发1题，两次固定响应；API失败路径保留6条输出及未知用量，防覆盖先于客户端或迭代器，公开预算／三份输入SHA／六份源码身份对应实际参数。全部输出在自动清理临时目录，真实API／模型构造／.env读取0；报告results/answer_revision_entry_validation_01.json，旧准备报告保留。只证明软件接通，没有真实修订准确率。迭代器b13d31e及保存辅助ca86ac3已推送，本单元验收后先同步入口再交用户运行。
+
+**当前唯一待执行任务：用户终端运行pubmedqa_answer_revision_smoke_6_01，尚未执行。** 沿用两份冻结原回答／原审查及公开开发题库、deepseek_flash、max_revisions1／max_review_attempts2，原CLI加--review-results并--limit 6。原顺序第6题pubmedqa:10575390是首个明确False触发，前5题保留原结果，因此不新建子集文件、只对1题产生真实新调用；生成失败时1次，否则加1～2次复审，总计最多3次。预期保存6条完整输出及三份标准产物、实时日志与资源文件，是否采用候选由新审查决定，不强制换选项。6题仅作链路联调，不据此分析准确率。确认真实结果／轨迹后去掉limit，运行同一500题，其中14题触发新调用，比较原／最终指标、错对双向变化和新增成本。原答案英文基础提示词与当前中文修订的系统条件差异继续说明；真实API仍只由用户执行。
 
 **代码注释中的步数问题已实测核对：** 当前完整图一次生成路径经过revise／review／select三个业务节点，外层用2*max_revisions+2为每轮两节点、最终选择及结束留足步数。当前安装版本用同一真实触发输入和固定响应，recursion_limit=3实际抛GraphRecursionError，4正常完成；两者都只有两次本地模型替身调用。该上限是图执行步数，不是API次数；审查包装内的子图有独立max_review_attempts+1上限，审查预算和生成预算不合并。
 
