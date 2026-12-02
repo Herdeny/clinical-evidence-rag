@@ -21,7 +21,7 @@
 
 ---
 
-> **当前阶段 · 2026-12-02**：已完成23,898,701条MedRAG/PubMed的Lucene索引及LangGraph有限补查链路。相同中文QA指令的公开开发500题：普通RAG78.0%／Macro-F1 0.6213，临床准则图77.4%／0.6200，研究问答准则图78.0%／0.6229。研究模式消除了原三条需澄清结果，但只有1题补查且仍未作答，已知tokens约普通2.05倍；没有证明补查提分，逐题轨迹与负结果保留，RAG默认不开图。NFCorpus检索／重排／改写、答案审查／修订已完成；后续核实用药与报告多模态公开任务，服务化及MIRAGE最终对标待完成。
+> **当前阶段 · 2026-12-02**：已完成23,898,701条MedRAG/PubMed的Lucene索引及LangGraph有限补查链路。公开开发500题的中文普通RAG与研究准则图准确率均为78.0%，图调用约两倍tokens、未证明补查提分，默认保持普通RAG。新增FDARxBench固定公开归档适配：699份有效说明书、32,245个段落、17,207题；来源内BM25完成2,932道开发题位置检索，Recall@10为0.7821，来源范围核对通过。用药开放式问答、报告多模态、服务化与MIRAGE最终对标仍待完成。
 
 <a id="overview"></a>
 
@@ -34,7 +34,7 @@
 | 验证任务 | 重点检查 | 当前进度 |
 |:---|:---|:---|
 | **CT 报告与指南匹配** | 筛查／偶发场景、适用条件、必要澄清和证据位置 | 已有来源快照与原型联调；公开专项benchmark待选，自建题已退出评测 |
-| **用药证据核对** | 正确产品、说明书章节、特殊人群与合并用药条件 | 历史说明书解析原型已验证；当前公开数据与专项评测待选 |
+| **用药证据核对** | 正确产品、说明书章节、特殊人群与合并用药条件 | FDARxBench给定说明书内2,932题位置检索已实测；开放式回答、产品识别及三源核对待完成 |
 | **三类来源共同查证** | 区分指南推荐、产品说明和论文研究发现 | 历史多源解析原型保留；当前公开PubMed单库有限补查已实测，跨来源任务与补查待完成 |
 | **报告多模态输入** | PDF／扫描件／截图的字段、数字、单位、否定词与原文位置 | 已有来源文档 HTML／电子 PDF 解析；报告 OCR 与配对评测待完成 |
 
@@ -267,6 +267,35 @@ Qwen3 8B 重排相对原 Dense 的 nDCG@10 提升 **6.22%（相对值）**；4B 
 
 两模式唯一补查题均未进入最终QA，研究图融合新增14条证据后仍不足；所有498道研究图生成题与普通RAG的证据输入相同，选项变化不能算作新证据收益。研究图已知tokens约普通2.05倍，较高的作答覆盖和较少澄清不能直接视为医学正确或安全。[临床准则完整记录](docs/benchmark_scope.md#bounded-evidence-retrieval-dev-500)及[研究准则、错误与成本分析](docs/benchmark_scope.md#research-qa-review-dev-500)保留负结果。研究发现与正式指南推荐继续区分，最终MIRAGE仍未运行；后续回到用药与报告多模态公开任务核查。
 
+### FDARxBench：指定说明书内的位置检索
+
+采用[作者benchmark版固定归档](https://zenodo.org/records/22073747)，本地实际699份有效标签、32,245条非空段落、17,207题。704行标签中有5条无内容空记录，7个空段位置跳过后保留原编号；实际题数与作者README声明不同，原件及差异保留。标签分组开发3,696题／留出13,511题是项目自划协议，同set_id与完全相同全文不跨划分，不声称成分或近重复完全隔离。
+
+本轮运行`fdarxbench_bm25_scoped_dev_01`：按题目给定set_id限定范围，每份说明书独立使用rank_bm25.BM25Okapi（k1=1.5、b=0.75、epsilon=0.25）。完整dev中2,932道事实／跨章节题有作者context位置，进入本轮检索指标；764道拒答题无正例位置，后续问答仍完整覆盖。
+
+| 类型 | 题数 | Recall@1 | Recall@5 | Recall@10 | nDCG@10 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 事实 | 2,224 | 0.5061 | 0.7022 | 0.7627 | 0.6564 |
+| 跨章节 | 708 | 0.3418 | 0.7295 | 0.8432 | 0.7175 |
+| 全部有位置题 | 2,932 | 0.4664 | 0.7088 | **0.7821** | **0.6712** |
+
+跨章节题有503／708在Top-10中找齐作者两个位置，全部有位置题为2077／2932。该比例与逐题平均Recall不同，也不等于回答正确率：context包含has_answer=false及未标该字段的候选，部分文本跨单段；指标只按作者原下标计算位置覆盖。所有命中均属于题目指定标签，评分、原件、源码与运行身份已核对。整进程3.91秒、峰值RSS约648MiB，逐题检索均值0.197ms；无模型调用。评分沿用pytrec_eval的分数及同分处理，原始展示顺序保留；同分对本轮Recall@10无影响。[完整数据、协议、同分说明与实测核对](docs/benchmark_scope.md#fdarxbench-retrieval-dev-result)。
+
+数据准备工具只下载固定归档、核验身份并复现划分，不执行检索或模型：
+
+```bash
+# 准备固定作者归档、原许可和项目分组划分；已有材料会先核验。
+bash scripts/project_env.sh python -m scripts.data.prepare_fdarxbench
+# 核对已有原件与划分，不下载或改写数据。
+bash scripts/project_env.sh python -m scripts.data.prepare_fdarxbench --verify-only
+# 使用原评测入口运行完整开发集位置检索；已有同名输出时手动换编号。
+bash scripts/project_env.sh python -u run_benchmark_eval.py \
+  --config configs --method bm25 --dataset-format fdarxbench \
+  --data-dir data/external/fdarxbench/raw/zenodo-22073747/source \
+  --split-manifest data/external/fdarxbench/prepared/label_split_v1.json \
+  --split dev --run-name fdarxbench_bm25_scoped_dev_01
+```
+
 ### 历史CT原型记录
 
 此前使用自建合成CT题完成过医学主语料检索及少量核验联调，记录保存在 [BM25 归档](docs/medical_v3_bm25_baseline.md)与 [Dense 归档](docs/medical_v3_dense_baseline.md)。这些题不是公开benchmark，现已退出正式评测，不用作模型或方法效果依据；120题新运行计划已撤回。NFCorpus成绩也不能视为已在全部医学主语料或临床任务上验证。
@@ -303,10 +332,11 @@ Qwen3 8B 重排相对原 Dense 的 nDCG@10 提升 **6.22%（相对值）**；4B 
 | NFCorpus | 3,633 文档；324 dev 查询 | 已完成检索、重排与改写对照；官方 test 未运行 |
 | MIRAGE | 7,663 道公开医学问答题 | 快照、五上游公开声明及全量／单任务读取已核验；完整问答链路和全量模型对标待完成 |
 | PubMedQA 官方专家 CV 池 | 500 道题；yes／no／maybe | 已核对与 MIRAGE 的 ID／规范化题干及记录中参考 PMID 不重叠；历史闭卷61.0%／RAG76.8%；当前中文普通RAG78.0%／临床准则图77.4%／研究准则图78.0%开发对照已实测 |
+| FDARxBench 固定benchmark归档 | 实收699份有效标签、32,245段、17,207题 | 项目按标签划分dev3696／heldout13511；dev2932题候选位置检索已完成，开放式问答待实现 |
 
 NFCorpus 使用其配套文档和 qrels；MedRAG/PubMed按固定作者快照准备检索语料，旧v3只保留历史；MIRAGE 保持独立，不把标准答案或给定支持上下文塞入检索。当前来源、使用条件和接入状态见[对标要求](docs/benchmark_scope.md)，旧流程见[历史采集处理](docs/data_acquisition_and_processing.md)。
 
-评测只采用可公开核查的benchmark，并按其标注与协议报告对应能力。原180道CT合成题（120开发／60留出）仅保留历史记录，不属于当前评测集。报告澄清、引用支持、用药与多模态专项需另选匹配的公开benchmark，不能由上述两项成绩代替。
+评测只采用可公开核查的benchmark，并按其标注与协议报告对应能力。原180道CT合成题（120开发／60留出）仅保留历史记录，不属于当前评测集。FDARxBench是专家指导、LLM辅助构建的公开标签问答研究基准，不是FDA认证测试或全部逐题专家复核；它不提供三源联合决策、报告澄清或多模态真值，这些能力仍需匹配的公开评测。
 
 医学QA开发池500题标签分布为yes 276、no 169、maybe 55，无检索基线已完成全部生成及评分。该池用于项目开发，不宣称原论文十折实验或语义主题完全隔离。RAG统一入口及完整PubMed检索已完成真实500题对照，生成／引用语义核验仍待完成，见[当前数据范围](docs/benchmark_scope.md#2026-11-27检索语料也只采用公开发布的数据集)。
 
@@ -369,7 +399,7 @@ clinical-evidence-rag/
 | 🚧 | 证据充分性评估 | 临床／研究准则已分开并完成公开500题对照，覆盖改善而未提分；无独立澄清真值 |
 | ✅ | LangGraph 有限补查初版 | 2轮预算、定向检索／融合／停止及完整500题成本对照；本轮无质量收益 |
 | 🚧 | 回答与引用支持核验 | 已完成审查图及答案修订500题对照；修订Accuracy无净收益，语义门控与同条件对照待完善 |
-| ⬜ | 用药与跨来源任务 | 正确产品章节、指南适用条件与论文证据类型共同核对 |
+| 🚧 | 用药与跨来源任务 | 指定说明书内公开位置检索已实测；开放式问答、正确产品识别与三源共同核对待完成 |
 | ⬜ | 报告多模态对照 | 文本／电子 PDF／扫描件／截图配对，验证字段与下游判断 |
 | ⬜ | MIRAGE 全量对标 | 完成 7,663 题，比较无检索、基础 RAG 与改进 RAG，报告质量和成本 |
 | ⬜ | 服务与可复现交付 | Qdrant、FastAPI、SQLite、Docker 单实例及完整运行说明 |
@@ -380,7 +410,7 @@ clinical-evidence-rag/
 
 项目正式评测只采用可核查的公开benchmark，既有合成CT题已退出评测、仅保留历史。尚无临床有效性结论；通用检索排序成绩不能替代医学判断、引用支持率或临床评估。MIRAGE五上游公开声明已逐项核查，范围和归属条件见[基准记录](docs/benchmark_scope.md#mirage五个上游的发布条件与划分)；独立开发池及500题无检索基线已完成，最终7663题全量对照尚未完成。
 
-历史说明书、论文及多源解析原型保留，自建v3语料已退出当前检索路线；用药、跨来源核对仍待采用公开数据验证。电子 PDF 来源解析不表示报告 OCR 已完成。基础 RAG 曾在 Notebook 中联调，有限证据检索与回答链路已实测，临床专项、Web／API 服务和一键部署仍在路线图中。
+历史说明书、论文及多源解析原型保留，自建v3语料已退出当前检索路线；用药已完成公开标签库的给定来源内位置检索，开放式回答及跨来源核对未完成。电子 PDF 来源解析不表示报告 OCR 已完成。基础 RAG 曾在 Notebook 中联调，有限证据检索与回答链路已实测，临床专项、Web／API 服务和一键部署仍在路线图中。
 
 第三方文本按各自来源条件使用。PMC 按既定许可筛选；DailyMed 产品标签与 ACR 等资料的获取、使用和再分发条件分别核查。代码可见、页面可访问和材料可公开分发是不同事项，详见[数据使用条件记录](docs/medical_corpus_v3_research.md)。
 
@@ -390,4 +420,4 @@ clinical-evidence-rag/
 
 项目参考 [JEen-wang/Adaptive-rag 的固定版本](https://github.com/JEen-wang/Adaptive-rag/tree/2a12a62382a8c3ec033fa9a5b19b9b23b8780ab8)的检索分层、工作流、评测与交付组织方式；本 README 也借鉴其展示结构。当前核心检索、评测与改写逻辑在独立目录实现，具体代码分工见[文件导航](docs/project_files.md)。后续如复用源码，单独记录来源与改造。
 
-感谢 [BEIR](https://github.com/beir-cellar/beir)、[NFCorpus](https://www.cl.uni-heidelberg.de/statnlpgroup/nfcorpus/)、[MIRAGE](https://github.com/gzxiong/MIRAGE)、[PMC](https://pmc.ncbi.nlm.nih.gov/) 与 [DailyMed](https://dailymed.nlm.nih.gov/) 提供研究工具和数据入口；各自代码、模型与数据的许可分别适用。
+感谢 [BEIR](https://github.com/beir-cellar/beir)、[NFCorpus](https://www.cl.uni-heidelberg.de/statnlpgroup/nfcorpus/)、[MIRAGE](https://github.com/gzxiong/MIRAGE)、[FDARxBench](https://github.com/xiongbetty/FDARxBench)、[PMC](https://pmc.ncbi.nlm.nih.gov/) 与 [DailyMed](https://dailymed.nlm.nih.gov/) 提供研究工具和数据入口；各自代码、模型与数据的许可分别适用。FDARxBench固定归档声明Apache-2.0，本地保留其LICENSE、README及来源，不将归档许可扩大解释为FDA背书或当前用药建议。

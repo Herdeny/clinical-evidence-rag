@@ -10,13 +10,13 @@ import pandas as pd
 from functools import partial
 from langchain_deepseek import ChatDeepSeek  # 创建整批共用的客户端。
 
-from benchmark_data import load_beir_dataset, load_mirage_dataset
+from benchmark_data import load_beir_dataset, load_mirage_dataset, load_fdarxbench_dataset  # 原生说明书数据沿用同一读取模块。
 from benchmark_eval import evaluate_beir_retrieval, evaluate_query_rewrite_retrieval, evaluate_multiple_choice
 from embedding_index import prepare_document_embeddings
 from embedding_adapter import build_embedding_model
 from evidence_review import iter_answer_reviews, iter_answer_revisions, build_evidence_retrieval_graph  # 复用原审查、修订及证据检索图。
 from retrieval_results_io import save_beir_results, save_qa_results, save_answer_review_results, save_answer_revision_results  # 共用已有保存底座，修订成本与评分有单独汇总。
-from retrieve_bm25 import build_bm25, retrieve_bm25, load_lucene_bm25, retrieve_lucene_bm25
+from retrieve_bm25 import build_bm25, retrieve_bm25, load_lucene_bm25, retrieve_lucene_bm25, build_bm25_by_source, retrieve_bm25_by_source  # 复用已完成的来源内索引与检索。
 from retrieve_core import retrieve
 from retrieve_rrf import retrieve_rrf
 from qa_core import iter_question_answers  # 逐题产生回答记录。
@@ -139,7 +139,60 @@ def build_retriever(method, corpus_df, *, config_dir, cache_dir, evidence_path, 
         }
     return retrieve_fn, config
 
-def main(method, config_dir, data_dir, split, cache_dir, run_name, *, embedding_model="bge_small", rewrite_path=None):
+def main(method, config_dir, data_dir, split, cache_dir, run_name, *, embedding_model="bge_small", rewrite_path=None, dataset_format="beir", split_manifest=None):
+    if dataset_format not in ("beir", "fdarxbench"): raise ValueError("unknown dataset_format")  # 不猜测目录中的数据类型。
+    if dataset_format == "beir" and split_manifest is not None: raise ValueError("split_manifest requires fdarxbench format")  # 旧BEIR继续使用自己的qrels划分。
+    if dataset_format == "fdarxbench":  # 原生布局只增加入口适配，不改检索及评分函数。
+        if method != "bm25": raise ValueError("FDARxBench source-scoped retrieval currently requires bm25")  # 其他范围内检索方法尚未实现。
+        if rewrite_path is not None: raise ValueError("FDARxBench rewrite comparison is not implemented")  # 不把旧BEIR改写协议静默套到新任务。
+        if split_manifest is None: raise ValueError("split_manifest is required for FDARxBench")  # 只能采用预先冻结的分组清单。
+        root = Path(__file__).resolve().parent  # 输出仍使用项目结果目录。
+        run_name = run_name if run_name else f"fdarxbench_bm25_scoped_{split}"  # 显式名称优先，不生成时间戳或虚假的Embedding名称。
+        check_output_paths(root / "results", (run_name,))  # 在读原件、建索引或创建结果前保护旧产物。
+        data_dir = Path(data_dir).resolve()  # data-dir指向作者source目录。
+        split_manifest = Path(split_manifest).resolve()  # 固定实际采用的项目划分。
+        labels_path = data_dir / "data/labels/labels.jsonl"  # 使用作者标签原文件。
+        qa_path = data_dir / "data/qa/qa.jsonl"  # 题目及标准标注独立读取。
+        split_bytes = split_manifest.read_bytes()  # 划分内容只读取一次，身份和选题共用。
+        split_data = json.loads(split_bytes)  # 不在评测时重新随机划分。
+        for name, path in (("data/labels/labels.jsonl", labels_path), ("data/qa/qa.jsonl", qa_path)):  # 核对划分所绑定的两份原件。
+            if hashlib.sha256(path.read_bytes()).hexdigest() != split_data["source_sha256"][name]: raise ValueError(f"source changed since split freezing: {name}")  # 版本变化须先重新核实协议。
+        print("读取固定说明书、问题和划分清单。", flush=True)  # 显示进入数据准备阶段。
+        labels, corpus_df, questions_df, gold_answers = load_fdarxbench_dataset(labels_path, qa_path)  # 保留既有原件语义和标准答案隔离。
+        selected = split_data["splits"][split]  # 未知划分保留明确KeyError。
+        selected_ids = selected["query_ids"]  # 题目顺序使用冻结清单。
+        if type(selected_ids) is not list: raise TypeError("split query_ids must be a list")  # 不通过集合转换掩盖原始重复。
+        if not selected_ids or len(selected_ids) != len(set(selected_ids)): raise ValueError("split query_ids must be nonempty and unique")  # 固定分母不能含空集或重复。
+        if not set(selected_ids) <= set(questions_df["id"]): raise ValueError("split contains unknown query IDs")  # 不静默丢弃缺失题目。
+        selected_questions = questions_df.set_index("id").loc[selected_ids].reset_index()  # 严格按冻结顺序选题。
+        if set(selected_questions["set_id"]) != set(selected["set_ids"]): raise ValueError("split label membership differs from its query IDs")  # 产品范围须与清单一致。
+        qrels = {query_id: {evidence_id: 1 for evidence_id in gold_answers[query_id]["author_context_ids"]} for query_id in selected_ids if gold_answers[query_id]["author_context_ids"]}  # 仅把作者位置转换成现有评分器的输入格式。
+        queries_df = selected_questions[selected_questions["id"].isin(qrels)].copy()  # 无正例位置的拒答题不进入Recall分母。
+        if queries_df.empty: raise ValueError("selected split has no author context positions")  # 不把空评分集合输出为成功运行。
+        source_by_query = selected_questions.set_index("id")["set_id"].to_dict()  # 检索范围只来自题目公开产品身份。
+        bm25_params = {"k1": 1.5, "b": 0.75, "epsilon": 0.25}  # 与原rank_bm25构建默认值保持一致。
+        ks = (1, 3, 5, 10)  # 固定本组实验的位置召回截断点。
+        config = {  # 保存实际数据、算法和评测范围，不放模型客户端。
+            "dataset_name": "FDARxBench", "dataset_format": dataset_format,  # 明确这不是NFCorpus或标准BEIR目录。
+            "data_dir": str(data_dir), "config_dir": str(Path(config_dir).resolve()),  # 沿用原参数名及公开路径记录。
+            "split": split, "ks": list(ks), "retrieval_method": method,  # 与本次实际调用一致。
+            "corpus_text": "author label chunks verbatim; empty chunks omitted without reindexing",  # 不使用QA.context正文扩充语料。
+            "query_template": "{query}", "query_subset_ids": queries_df["id"].tolist(),  # 题号不作为检索文本，选项与gold不传入回调。
+            "bm25": {"model_name": "rank_bm25.BM25Okapi", "device": "cpu", "query_prefix": "", **bm25_params},  # 参数与构建索引共用。
+            "retrieval_scope": "question.set_id only; independent BM25 statistics per source",  # 不在全药品库检索后再删掉其他来源。
+            "label_count": len(labels), "question_label_count": len(selected["set_ids"]),  # 分开记录语料来源与所选划分来源。
+            "split_manifest_path": str(split_manifest), "split_manifest_sha256": hashlib.sha256(split_bytes).hexdigest(),  # 保存明确的自划版本。
+            "split_protocol": split_data["protocol"],  # 不能称为作者官方划分。
+            "evaluation_scope": {"target": "author_context_positions_not_medical_support", "split_query_count": len(selected_ids), "evaluated_query_count": len(queries_df), "excluded_no_positive_context_count": len(selected_ids) - len(queries_df), "excluded_query_ids": [query_id for query_id in selected_ids if query_id not in qrels]},  # 保留拒答题身份，后续QA仍覆盖完整划分。
+            "source_sha256": {filename: hashlib.sha256((root / filename).read_bytes()).hexdigest() for filename in ("benchmark_data.py", "retrieve_bm25.py", "benchmark_eval.py", "run_benchmark_eval.py", "retrieval_results_io.py")},  # 绑定读取、核心、评分和落盘源码。
+        }  # 真实结果与软件检查记录分开保存。
+        print(f"构建{len(labels)}份来源内BM25索引，共{len(corpus_df)}段。", flush=True)  # 构建耗时不并入逐题检索耗时。
+        indexes = build_bm25_by_source(corpus_df, **bm25_params)  # 按来源独立构建索引，保持索引和证据表对应。
+        def retrieve_for_query(query, k, *, query_id):  # 为既有评测器绑定题目公开范围。
+            return retrieve_bm25_by_source(query, k, source_id=source_by_query[query_id], indexes=indexes)  # 不读取gold或qrels决定检索结果。
+        print(f"评测{split}全部{len(queries_df)}道有位置标注的问题；另{len(selected_ids) - len(queries_df)}道无正例位置。", flush=True)  # 明确本次指标分母。
+        eval_df, run = evaluate_beir_retrieval(queries_df, qrels, retrieve_for_query, ks=ks, pass_query_id=True)  # 原评分函数保持，按题号选择产品范围。
+        return save_beir_results(eval_df, run, config=config, run_name=run_name, result_dir=root / "results", source_inputs={"files": {"labels": labels_path, "qa": qa_path, "split_manifest": split_manifest}, "document_ids": corpus_df["id"].tolist(), "query_ids": selected_ids})  # 原保存器记录实际原件，不制造中间BEIR副本。
     if not method in ("bm25", "dense", "rrf"): raise ValueError("Unknown method: " + method)
     
     run_name = run_name if run_name else f"{data_dir.name}_{method}_{embedding_model}_{split}"
@@ -522,8 +575,10 @@ if __name__ == "__main__":
     parser.add_argument("--cache", type=Path, default=root / "cache" / "embeddings") # 指定缓存文件路径
     parser.add_argument("--config", type=Path, default=root / "configs") # 指定配置文件路径
     parser.add_argument("--data-dir", type=Path, default=root / "data" / "external" / "nfcorpus" / "prepared" / "nfcorpus" ) # 指定数据文件路径
+    parser.add_argument("--dataset-format", choices=["beir", "fdarxbench"], default="beir", help="检索数据布局，默认保留原BEIR入口")  # 原生标签布局显式选择。
+    parser.add_argument("--split-manifest", type=Path, default=None, help="原生benchmark预先冻结的项目划分清单")  # 不在评测中重新分组。
     parser.add_argument("--embedding-model", choices=["bge_small", "qwen3_8b"], default="bge_small")
-    parser.add_argument("--split", choices=["dev", "train", "test"], default="dev") # 指定划分方式
+    parser.add_argument("--split", choices=["dev", "train", "test", "heldout"], default="dev") # heldout仅用于显式原生数据协议，BEIR读取仍检查原有划分。
     parser.add_argument("--rewrite-results", type=Path, default=None) # 改写结果路径
     parser.add_argument("--run-name") # 指定本次结果名称
     
@@ -545,6 +600,11 @@ if __name__ == "__main__":
     
                             
     args = parser.parse_args()
+    if args.dataset_format != "beir" or args.split_manifest is not None:  # 原生数据参数只控制检索分支。
+        if args.benchmark is not None or args.answer_results is not None:
+            parser.error("--dataset-format and --split-manifest are retrieval-only parameters")  # 避免把新布局误送旧选择题读取器。
+        if args.dataset_format == "beir" or args.split_manifest is None:
+            parser.error("FDARxBench requires --dataset-format fdarxbench and --split-manifest")  # 两个参数共同明确原件与划分。
     if args.review_task == "research_qa" and not args.agentic_retrieval:
         parser.error("--review-task research_qa requires --agentic-retrieval")  # 避免非默认评估目标被静默忽略。
     if args.agentic_retrieval and (args.benchmark is None or args.answer_results is not None or args.mode != "rag"):
@@ -607,7 +667,9 @@ if __name__ == "__main__":
             cache_dir,
             run_name,
             embedding_model=embedding_model,
-            rewrite_path=rewrite_results_path
+            rewrite_path=rewrite_results_path,
+            dataset_format=args.dataset_format,  # 原有默认BEIR保持不变。
+            split_manifest=args.split_manifest,  # 原生布局明确传递冻结清单。
             )
 
         if rewrite_results_path is None:  # 原模式返回一个摘要。

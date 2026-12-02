@@ -2,6 +2,97 @@ import json
 import pandas as pd
 from pathlib import Path
 
+def load_fdarxbench_dataset(labels_path, qa_path):  # 将作者原件适配为标签、段落、盲测题目及独立标注。
+    labels_path = Path(labels_path)  # 接受字符串或Path，不依赖启动目录以外的隐式数据位置。
+    qa_path = Path(qa_path)  # 题目与说明书保持两个独立输入。
+    labels_by_set_id = {}  # 保留完整说明书，供范围选择与全标签对照使用。
+    corpus_rows = []  # 实际检索语料只来自labels文件。
+    with labels_path.open(encoding="utf-8") as stream:  # 按物理行读取，保留来源记录行号。
+        for line_number, line in enumerate(stream, start=1):  # 原始行号用于定位，不作为业务标识。
+            if not line.strip():  # 空白物理行不代表一条说明书。
+                continue  # 不改变后续原始行号。
+            label = json.loads(line)  # JSON解析失败保留原生异常。
+            if type(label) is not dict: raise TypeError("label record must be a dictionary")  # 每条原件使用字段对象。
+            for field in ("set_id", "drug_id", "drug_name", "label_raw"):  # 核对本数据格式明确要求的字符串。
+                if type(label[field]) is not str: raise TypeError(f"label {field} must be a string")  # 缺键仍保留KeyError。
+            chunks = label["chunks"]  # 使用作者现成分段，不重新切分或编号。
+            if type(chunks) is not list: raise TypeError("label chunks must be a list")  # 段落顺序由原列表确定。
+            if any(type(text) is not str for text in chunks): raise TypeError("label chunks must contain strings")  # 不把对象隐式转换成正文。
+            set_id = label["set_id"]  # 保留SPL标识的原始字符串。
+            if not set_id.strip():  # 固定归档含空标识、空正文、空段落的占位记录。
+                if chunks or label["label_raw"].strip(): raise ValueError("nonempty label has a blank set_id")  # 有正文的异常记录不能静默丢弃。
+                continue  # 仅跳过完全没有标签内容的空记录，原件仍保留。
+            if not label["label_raw"].strip(): raise ValueError("label_raw is blank")  # 有效标签须保留全标签正文。
+            if set_id in labels_by_set_id: raise ValueError(f"duplicate nonblank label set_id: {set_id}")  # 不用字典覆盖隐藏真实产品冲突。
+            labels_by_set_id[set_id] = label  # 完整保留作者字段，不合并不同产品。
+            for index, text in enumerate(chunks):  # index始终是原doc_chunk_index。
+                if not text.strip():  # 原始列表中的空段落不能成为检索上下文。
+                    continue  # 跳过空正文，但不压缩后续段落编号。
+                passage_id = f"PASSAGE_{index:04d}"  # 与作者label_raw内的标记对应。
+                corpus_rows.append({  # 每个实际段落保留产品、文件与原始位置。
+                    "id": f"fdarxbench:{set_id}:{passage_id}",  # 加入set_id，避免不同标签的局部编号相撞。
+                    "set_id": set_id,  # 检索时按此字段限制到题目指定标签。
+                    "drug_name": label["drug_name"],  # 使用说明书自身的产品名称。
+                    "text": text,  # 原样保留包括章节标题的作者段落。
+                    "source_id": set_id,  # 来源身份是标签记录，而非题目的生成路径。
+                    "locator": {  # 定位到固定原件中的物理记录及原段落。
+                        "dataset": "FDARxBench",  # 区分其他公共语料。
+                        "source_file": str(labels_path.resolve()),  # 保存实际使用的原件位置。
+                        "record_line": line_number,  # 原JSONL中的物理行号。
+                        "drug_id": label["drug_id"],  # 保留作者另一产品标识，不推断其含义。
+                        "doc_chunk_index": index,  # 段落原始下标，包含空段落留下的间隔。
+                        "passage_id": passage_id,  # 支持回查全标签的对应标记。
+                    },  # 文件SHA与归档版本由运行配置另行保存。
+                })  # 实际候选中不加入QA.context或标准答案。
+    if not corpus_rows: raise ValueError("FDARxBench label corpus is empty")  # 无可检索正文时停止。
+    corpus_df = pd.DataFrame(corpus_rows)  # 沿用现有检索器使用的证据表结构。
+    corpus_ids = set(corpus_df["id"])  # 用于核对作者上下文索引能否定位到实际段落。
+    questions = []  # 只放可供生成使用的题目字段。
+    gold_answers = {}  # 标准答案及任务类别保持独立，不进入生成输入。
+    with qa_path.open(encoding="utf-8") as stream:  # 独立读取全部作者题目。
+        for line in stream:  # 不使用splitlines，避免拆开正文中的Unicode分隔符。
+            if not line.strip():  # 忽略空白物理行。
+                continue  # 不生成空问题。
+            row = json.loads(line)  # 保留作者原始字段值。
+            if type(row) is not dict: raise TypeError("QA record must be a dictionary")  # 明确一条题目的容器类型。
+            for field in ("qid", "set_id", "drug_name", "question", "answer", "task"):  # 检查题目主字段。
+                if type(row[field]) is not str: raise TypeError(f"QA {field} must be a string")  # 不隐式转换题号或答案。
+                if not row[field].strip(): raise ValueError(f"QA {field} is blank")  # 字符串类型正确后检查空值。
+            if row["task"] not in ("factual", "multihop", "refusal"): raise ValueError("unknown FDARxBench task")  # 这里只校验公开任务类别。
+            set_id = row["set_id"]  # 每道题的产品范围由原数据指定。
+            if set_id not in labels_by_set_id: raise ValueError(f"QA label not found: {set_id}")  # 不回退到其他产品说明书。
+            query_id = f"fdarxbench:{row['qid']}"  # 与其他benchmark题号使用不同命名空间。
+            if query_id in gold_answers: raise ValueError(f"duplicate QA id: {query_id}")  # 不静默覆盖重复题目。
+            if type(row["context"]) is not list: raise TypeError("QA context must be a list")  # context按作者格式保留候选上下文。
+            if type(row["citations"]) is not list: raise TypeError("QA citations must be a list")  # 允许列表内部出现原件中的None，不伪造段落ID。
+            author_context_ids = []  # 仅映射作者给定索引，不判断各段是否支持答案。
+            for context in row["context"]:  # 拒答题允许没有context。
+                if type(context) is not dict: raise TypeError("QA context item must be a dictionary")  # 每条候选上下文需可按字段读取。
+                index = context["doc_chunk_index"]  # 标准关联使用下标，不使用citations中的章节字符串。
+                if type(index) is not int: raise TypeError("doc_chunk_index must be an integer")  # bool不视为段落索引。
+                if not 0 <= index < len(labels_by_set_id[set_id]["chunks"]): raise ValueError("context index is outside the label")  # 索引须指向本标签。
+                evidence_id = f"fdarxbench:{set_id}:PASSAGE_{index:04d}"  # 与实际语料使用同一稳定ID。
+                if evidence_id not in corpus_ids: raise ValueError("context index points to an empty chunk")  # 缺失正文不能当作有效定位。
+                author_context_ids.append(evidence_id)  # 保留顺序与重复情况，评分时再定义集合口径。
+            questions.append({  # 此表可以交给批量生成器，仍须显式选择提示词字段。
+                "id": query_id,  # 统一题号。
+                "task": "fdarxbench",  # 这里只标识benchmark，不暴露refusal等标准类别。
+                "query": row["question"],  # 不改写原始问题。
+                "set_id": set_id,  # 供范围内检索绑定使用。
+                "drug_name": row["drug_name"],  # 题目已公开给出的产品信息。
+            })  # 不放answer、context、citations或has_answer。
+            gold_answers[query_id] = {  # 仅供离线评分与明确标记的诊断使用。
+                "answer": row["answer"],  # 作者参考答案原文。
+                "question_type": row["task"],  # 标准任务类别不提供给生成模型。
+                "author_context_ids": author_context_ids,  # 作者候选位置，不直接称为全部支持证据。
+                "context": row["context"],  # 保留has_answer等原始字段，不重写标注。
+                "citations": row["citations"],  # 原始章节值与None照存，不能冒充PASSAGE标识。
+                "references": row["references"],  # 保留原件的list或str，不混入实际候选库。
+                "source": row["source"],  # 此字段记录题目生成路径，不充当说明书来源。
+            }  # 参考答案与候选正文继续相互隔离。
+    if not questions: raise ValueError("FDARxBench questions are empty")  # 不返回无题目的可运行数据集。
+    return labels_by_set_id, corpus_df, pd.DataFrame(questions), gold_answers  # 同时支持全标签对照、实际检索、盲测生成及离线评分。
+
 def load_beir_dataset(data_dir, *, split="dev"):    
     data_dir_path = Path(data_dir).resolve()
     qrels_dir_path = data_dir_path / "qrels" / f"{split}.tsv"

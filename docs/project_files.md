@@ -1,5 +1,13 @@
 # 现在应该看哪些文件
 
+**最新完成：FDARxBench来源内BM25公开dev2932题实测，开放式QA尚未实现。** R10=0.782113／nDCG10=0.671173；事实R10=0.762659、跨章节0.843220，全部位置找齐2077/2932，跨来源命中0。源码、原件、划分、保存计分与独立公式核对通过；3.91秒／RSS约648MiB／退出0／无模型调用。42题存在同分，保留TREC评分与原展示序，R10不变；5题nDCG及1题K3/5 Recall排序差异已记录。完整证据results/fdarxbench_bm25_scoped_dev_01_validation.json及_score_order_audit.json，[公开记录](benchmark_scope.md#fdarxbench-retrieval-dev-result)。唯一新增长期数据工具scripts/data/prepare_fdarxbench.py复现固定归档／原件／许可与标签划分，--verify-only已逐项核对且未下载／写入数据，原下载快照仍保留。阶段集中提交，后续用户写开放式问答与判分核心；以下准备段为历史。
+
+**当前可运行：FDARxBench来源内BM25完整dev检索，真实结果待用户执行。** 两个范围函数已由用户完成并通过5项接口检查；run_benchmark_eval.main增量支持--dataset-format fdarxbench／--split-manifest，原BEIR／QA／审查定义保持，save_beir_results可选source_inputs记录原生原件，不要求复制BEIR数据。6项非医疗固定响应入口／保存检查通过，真实索引／搜索／LLM均0。用户命令为bash results/fdarxbench_bm25_scoped_dev_01_source_snapshot/user_terminal_command.sh，读取699份标签／32245段，在完整dev的2932道有候选位置题上计算K1/3/5/10；764拒答无正例只在该子任务排除、后续3696题QA覆盖。快照和_preparation.json已准备、未执行、未提交；[完整条件](benchmark_scope.md#fdarxbench-retrieval-dev-preparation)。下方未完成函数状态为历史记录。
+
+**最新：用药原件读取已完成，用户接着写范围BM25的两个函数。** benchmark_data.load_fdarxbench_dataset返回699份完整标签／32245条非空段落／17207题及独立gold，原下标与全文标记保持，题目表不暴露refusal等标准类别。实际704行中的5条空记录不作为产品，原件不改；本地九项读取核对通过，results/fdarxbench_reader_validation_01.json。dev3696／heldout13511按标签与完全相同全文分组，清单data/external/fdarxbench/prepared/label_split_v1.json，非作者官方划分。原retrieve_bm25.py新增build_bm25_by_source及retrieve_bm25_by_source格式检查与明确占位，业务待用户一次写完。随后复用原BEIR评估／保存与run_benchmark_eval接线做2932道有位置标注的dev检索，764拒答在后续3696题QA评估；author context含false及部分跨度差异，位置召回不称医学支持率。详见[实际原件与当前函数任务](benchmark_scope.md#fdarxbench-raw-reader)。无助手真实索引／模型调用，本阶段不零碎提交；以下下载准备为历史状态。
+
+**当前执行：下载FDARxBench作者原件并核对字段，尚未接入用药核心。** 用户运行results/fdarxbench_source_download_01_source_snapshot/user_terminal_command.sh；同目录download_and_inventory.py只负责固定归档下载、MD5／SHA和结构统计，不是新增生产入口。数据落在data/external/fdarxbench/raw/zenodo-22073747，终端给出实际任务数、段落数及字段类型，不打印标准答案。作者声明700标签／17223题尚待本地确认，不能写成已实测；尚无下载或模型调用。选型、许可、原生范围和后续现有模块增量安排见[用药与多模态选型](benchmark_scope.md#medication-multimodal-selection)。等输出后一次给完整核心任务包，不先改选择题函数或新建根目录脚本；多模态候选和三源／CT评测缺口均保持待完成，当前不零碎提交。
+
 **当前完成：research_qa完整500题，准确率与普通RAG持平。** 普通RAG390正确、旧临床图387、新研究图390；新Macro-F1 0.622902，498作答／1未作答／1结构化错误，相对普通3改善／3退步。旧三条clarify均作答但2题仍错；唯一补查24901580引入14条新最终证据后仍预算停止，498生成题的最终QA输入与普通RAG相同，未证明新证据提分。新图1000次调用／14216121 tokens全已知，约普通2.047倍，CLI44:41.86。原件、任务配置、源码／快照、实际评分保存复算、完整预算／排名／路由与成本已核对；报告results/pubmedqa_bm25_lucene_agentic_rag_research_qa_zh_dev_500_01_validation.json及_comparison.json，[公开实测说明](benchmark_scope.md#research-qa-review-dev-500)。失败12626177为结构化结果不可用而非超时，15801 tokens照计；缺原始工具响应，根因未确定。
 
 **下一阶段与协作方式。** 本阶段代码及实测分析集中提交同步，研究／临床模式保留显式可选，RAG默认不开图。后续回到用药与报告多模态任务的公开数据、许可、同类工作及评测条件核查，再决定实现范围；核心仍用户写，助手一次列全相关函数及完整逻辑，格式／保存／CLI由助手。用户本次授权助手写研究提示词不扩大为长期核心代写许可。只读核验不调用真实API／索引，MIRAGE最终7663留出；不重复提交已发布内容。以下为此前临床图和准备过程记录。
@@ -124,6 +132,7 @@ configs/reranker_profiles.json保存三种重排候选的固定版本与运行�
 | prepare_medical_corpus.py | PMC 候选查询与原始 XML 下载可复现 |
 | prepare_drug_sources.py | DailyMed 产品身份解析及官方来源下载可复现 |
 | prepare_mirage_data.py | 独立外部题库的下载、许可保留与快照核验 |
+| prepare_fdarxbench.py | 固定作者归档下载／许可／原件统计及标签分组划分；verify-only复现现有清单，不执行检索或模型 |
 | medical_corpus_parsing.py | 主库结构化正文、表格与长度处理，构建和测试仍依赖 |
 | build_medical_corpus.py | 从原始快照重建统一主库和来源清单 |
 | validate_medical_corpus.py | 独立核对主库片段、位置、指纹和 token |

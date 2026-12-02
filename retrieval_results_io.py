@@ -613,7 +613,7 @@ def save_retrieval_results(result_df, config, *, run_name=None, result_dir="resu
 
 
 # 保存已经计算好的BEIR逐题结果和评分输入，不调用检索器或重新评分。
-def save_beir_results(result_df, run, *, config, run_name, result_dir):
+def save_beir_results(result_df, run, *, config, run_name, result_dir, source_inputs=None):
     # CSV仅用于读取当前划分的题号，避免把其他划分并入结果。
     import csv
     # 检查浮点数是否有限。
@@ -626,8 +626,8 @@ def save_beir_results(result_df, run, *, config, run_name, result_dir):
     if not isinstance(config, dict) or required - config.keys():
         # 给出稳定的配置错误。
         raise ValueError(f"config必须提供{sorted(required)}")
-    # 支持原有检索与离线冻结候选重排，划分仍沿用BEIR标准。
-    if config["retrieval_method"] not in {"dense", "bm25", "rrf", "frozen_rerank"} or config["split"] not in {"train", "dev", "test"}:
+    # 原BEIR布局仍使用标准划分；原生数据布局由调用方提供已选划分身份。
+    if config["retrieval_method"] not in {"dense", "bm25", "rrf", "frozen_rerank"} or (source_inputs is None and config["split"] not in {"train", "dev", "test"}):
         # 未知方法或划分不能被误标成有效运行。
         raise ValueError("未知retrieval_method或split")
     # 沿用原有方法层元数据检查，不要求移动到顶层。
@@ -654,24 +654,37 @@ def save_beir_results(result_df, run, *, config, run_name, result_dir):
     if columns - set(result_df.columns) or result_df.empty or not result_df["query_id"].is_unique:
         # 本阶段不允许静默丢题或合并重复题。
         raise ValueError("BEIR结果必须非空、题号唯一且字段完整")
-    # 只读取原始文件的身份，不另行解析正文或重新运行数据准备流程。
-    data_dir = Path(config["data_dir"]).resolve()
-    # 三个实际输入文件都进入来源指纹。
-    inputs = {"corpus": data_dir / "corpus.jsonl", "queries": data_dir / "queries.jsonl", "qrels": data_dir / "qrels" / f"{config['split']}.tsv"}
+    if source_inputs is None:  # 原有BEIR调用不需要新增参数，读取流程保持。
+        data_dir = Path(config["data_dir"]).resolve()  # 确定原始BEIR文件目录。
+        inputs = {"corpus": data_dir / "corpus.jsonl", "queries": data_dir / "queries.jsonl", "qrels": data_dir / "qrels" / f"{config['split']}.tsv"}  # 固定原有三个输入。
+    else:  # 原生benchmark沿用实际文件，不为保存器制造BEIR副本。
+        if type(source_inputs) is not dict: raise TypeError("source_inputs must be a dictionary")  # 原生来源使用明确的文件及ID集合。
+        files = source_inputs["files"]  # 文件路径来自已经完成读取的适配层。
+        if type(files) is not dict: raise TypeError("source input files must be a dictionary")  # 不隐式解释其他容器。
+        if not files: raise ValueError("source input files are empty")  # 成绩必须有实际原件。
+        inputs = {name: Path(path).resolve() for name, path in files.items()}  # 为所有实际原件保留完整指纹。
+        if type(config["split"]) is not str: raise TypeError("split must be a string")  # 原生划分名称仍须可以明确记录。
+        if not config["split"].strip(): raise ValueError("split is blank")  # 不能输出无身份的划分。
     # 在写结果前确认输入存在。
     for path in inputs.values():
         # 缺失文件保留明确的异常类型。
         if not path.is_file():
             # 不把缺文件当成一次成功评测。
             raise FileNotFoundError(path)
-    # 语料只保留文档ID集合，不复制全部正文到内存。
-    with inputs["corpus"].open(encoding="utf-8") as stream:
-        # 标准BEIR文档身份来自原始_id字段。
-        document_ids = {json.loads(line)["_id"] for line in stream if line.strip()}
-    # 当前划分的题号由所选qrels决定。
-    with inputs["qrels"].open(encoding="utf-8", newline="") as stream:
-        # 只收集query-id，不向任何检索器传入标签。
-        query_ids = {row["query-id"] for row in csv.DictReader(stream, delimiter="\t")}
+    if source_inputs is None:  # 保留原有标准文件的ID读取方式。
+        with inputs["corpus"].open(encoding="utf-8") as stream:  # 语料身份来自原始_id字段。
+            document_ids = {json.loads(line)["_id"] for line in stream if line.strip()}  # 不复制正文。
+        with inputs["qrels"].open(encoding="utf-8", newline="") as stream:  # 只读取当前划分的题号。
+            query_ids = {row["query-id"] for row in csv.DictReader(stream, delimiter="\t")}  # 不从结果反推应参评的题目。
+    else:  # 原生读取器提供实际语料和完整所选划分的身份。
+        for field in ("document_ids", "query_ids"):  # 正文与题目两个集合分别校验。
+            values = source_inputs[field]  # 使用原生适配层已有ID，不重新解析第三方格式。
+            if type(values) is not list: raise TypeError(f"{field} must be a list")  # 显式列表便于检查重复。
+            if any(type(value) is not str for value in values): raise TypeError(f"{field} must contain strings")  # 不转换来源标识。
+            if not values or any(not value.strip() for value in values): raise ValueError(f"{field} is empty or contains blank IDs")  # 空身份不能作为分母。
+            if len(values) != len(set(values)): raise ValueError(f"duplicate IDs in {field}")  # 不用集合转换掩盖重复。
+        document_ids = set(source_inputs["document_ids"])  # 后续命中验证继续共用原逻辑。
+        query_ids = set(source_inputs["query_ids"])  # 原划分包含没有正例位置、但后续仍需问答评价的题目。
     # 保留原划分大小，显式子集不能冒写为完整划分。
     split_query_ids = query_ids
     # 只有调用方明确声明子集时才改变本次应覆盖的题号集合。

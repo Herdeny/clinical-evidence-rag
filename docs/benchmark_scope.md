@@ -1,5 +1,7 @@
 # 对标范围与数据规模校准
 
+**2026-12-02用药原件更新：** 用户已下载固定FDARxBench归档，实际704行标签包含5条空记录，699份有效说明书／32,245个非空段落；实际17,207题（9875事实／3398跨章节／3934拒答），与作者摘要数量不同。原件MD5／SHA已核对，不补造缺少的题。读取适配已完成；项目分组开发3696／留出13511已固定，非作者官方划分。来源内BM25已完成真实dev2932题位置检索，Recall@10=0.782113／nDCG@10=0.671173，跨来源命中0；详见[完整实测](#fdarxbench-retrieval-dev-result)。此前research_qa完整500题准确率与普通RAG同为78.0%，没有证明补查收益；该阶段已提交，本阶段不零碎提交。
+
 **2026-11-29运行更新：** 02轮完整500题BM25 RAG已完成并验收，499成功／1次超时计错，Accuracy76.8%、Macro-F1 0.616550，对同题闭卷61.0%／0.470773提升15.8个百分点；99题由错变对、20题由对变错。01轮147次HTTP402及原件／成本保留，不覆盖或混入02。本轮含1次超时且用量未知，维持500题分母，完整条件及诊断如下；MIRAGE最终7663仍未运行。
 
 原协议核对日期：2026-11-17；接入进度更新：2026-11-18。用户明确质疑几百条数据是否达到此前提及的七千余项对标规模。本记录纠正阶段交付与最终对标的混淆，不把新目标写成已实现。
@@ -364,6 +366,117 @@ RAG唯一失败pubmedqa:25255719为APITimeoutError: Request timed out.，QA等�
 **错误与成本。** 12626177的评估得到API响应与用量，但没有可用结构化结果：error为No structured parsing results were obtained，finish_reason为tool_calls，输入15349／输出452／合计15801 tokens已计入；它不是超时。现有评估记录未保存原始工具调用／响应正文，不能仅凭结束原因认定JSON错误、schema问题或SDK解析缺陷，不猜具体根因。本轮1000次调用的响应ID唯一，999次可用／1次结构化失败，全部用量已知；QA6916302、评估7299012、改写807，共14216121 tokens，为普通RAG2.047倍。整进程44:41.86、峰值RSS5722740KiB、退出0；检索均值28.70ms、QA1701.69ms、评估3619.38ms。不同运行时段的API等待也会改变耗时，不将全部44分钟归因于提示词长度；整图与内部阶段计时不相加。
 
 **核验与当前决定。** results/pubmedqa_bm25_lucene_agentic_rag_research_qa_zh_dev_500_01_validation.json及_comparison.json保存完整配对、旧停止题、新失败与成本。已从已有响应重算实际评分／保存摘要，并独立核对预算／路由／原始排名融合、调用、tokens及耗时；原始产物保持，助手新API／索引调用0。研究模式保留为显式可选，RAG默认不启用逐题评估；本轮改好了部分任务口径与覆盖，但没有证明额外检索带来答案准确率收益。暂不继续围绕同500题改提示词追分；下一阶段回到原计划，先核实用药与报告多模态任务的公开数据、许可、同类工作和可比评测，再确定实现范围。没有新增并发、重试、模型或其他核心功能；结构化失败的原始响应留存属于后续诊断改进候选，尚未实现。
+
+<a id="medication-multimodal-selection"></a>
+
+## 2026-12-02：用药与报告多模态公开benchmark选型
+
+初次选型只核查公开工作并准备用户执行命令；用户随后完成下载，原件核对及适配状态见下节。公开数据不等于全部人工复核，也不等于临床有效性证明。原PubMedQA开发500题的普通RAG仍为默认对照，最终MIRAGE 7,663题保持留出；新任务的结果分开报告，不合并成一个准确率。
+
+<a id="fdarxbench-raw-reader"></a>
+
+### 固定归档实际内容、数据接口与第一组检索任务
+
+用户执行fdarxbench_source_download_01后，归档实际17,140,949字节，MD5与发布页面相同，SHA256为6fc67d7e0524b1d8cba9d687146ce9243a0c27944d032b46fd0c32d8f61fa160。labels及qa原件SHA与source_manifest.json一致，README／原始数据不改。以下为本地实际统计，覆盖前文尚未下载时的预计数量。
+
+| 项目 | 原件实际内容 | 处理口径 |
+| --- | --- | --- |
+| 标签记录 | 704行；第633—637行均为空set_id、空label_raw、空chunks | 跳过5条无内容记录，不对有效产品做字典覆盖；有效非空set_id为699，初次清单的700个唯一值包含空字符串 |
+| 段落 | 列表位置32,252个，其中7个空正文；label_raw实际32,245个PASSAGE标记 | 检索库32,245条非空正文；保留原下标，跳过空段后不重新编号；全部标记与正文索引逐个对应 |
+| 问题 | 17,207题，qid均非空且唯一；9875 factual／3398 multihop／3934 refusal | 全部保留，不按作者摘要补成17223；关联685个有效标签，另14份有效标签无题目，仍保留语料 |
+| QA.context | 30,443条候选上下文；has_answer为true 3460／false 13836／字段缺失13147 | 不能把整份context等同全部支持证据；factual有3460题含true、64题有该字段却无true、6351题未标此字段，multihop均未标，refusal上下文为空 |
+| QA.citations | 章节字符串与None混合，不是PASSAGE编号 | 原样保留；段落位置使用context.doc_chunk_index，不将None或章节号伪造成证据ID |
+
+所有context下标均指向对应标签内有效非空段落，但context.text并非统一等于chunks[index]：12624条直接相同，15932条差章节标题，32条差其他标题前缀；余1855条中，1017条可在表示统一后定位为子串，838条仍不等于该单段，已观察到跨段或截取片段。该比较只作结构诊断，不修改作者标注，也不称为838条医学错误。作者prepare_retrieval_corpus直接汇总全部context下标；若复用这一口径，指标必须注明是作者候选上下文位置召回，不能当作全部相关证据完备性、引用蕴含或医学支持率。第一轮归档统计仅检查None的缺ID项，空字符串问题由后续严格核对发现；原采集清单和运行快照保持历史原貌。
+
+读取I/O已增量放入benchmark_data.load_fdarxbench_dataset(labels_path, qa_path)，返回四项：labels_by_set_id（699份完整标签）、corpus_df（32245行）、questions_df（17207行）、gold_answers（独立的17207份作者标注）。questions_df只含id／task=fdarxbench／query／set_id／drug_name，不含标准任务类型、答案或context；refusal类别也不能进入生成提示词。corpus的source_id为标签set_id，id为fdarxbench:{set_id}:PASSAGE_{原index:04d}，locator含原文件绝对路径、物理行、drug_id和原段落标记。语料正文只从labels构造，不从QA补进去；完整原字段留在离线gold。九项原件读取、字段隔离、ID／标记／正文及旧定义AST核对通过，见results/fdarxbench_reader_validation_01.json；没有模型、索引或医疗问答调用。
+
+自划分清单data/external/fdarxbench/prepared/label_split_v1.json已固定，SHA256为5b1e388fb2e64e19e7844a00f4e4915c9941968baf58e24ee452866b3434de2c。只按标签身份和正文哈希分组，不看模型成绩选题：对有题目的685个set_id，先合并全文字节完全相同的标签，得到684组；按组内最小set_id排序，用random.Random(42)打乱，前floor(684/5)=136组作dev，其余heldout，题目保持原件顺序。发现1组2个set_id全文相同，已放同一侧。此协议隔离set_id与完全相同全文，不宣称成分、近重复内容或题目模板完全隔离，不是作者官方划分。
+
+| 划分 | 标签数 | factual | multihop | refusal | 合计 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| dev | 136 | 2224 | 708 | 764 | 3696 |
+| heldout | 549 | 7651 | 2690 | 3170 | 13511 |
+
+**当前用户一次写两个函数，均在原retrieve_bm25.py。** build_bm25_by_source(evidences, *, k1=1.5, b=0.75, epsilon=0.25)按source_id分组，每组可重置表索引以便排查，调用原build_bm25，返回source_id→{evidences, bm25_index}；retrieve_bm25_by_source(query, k, *, source_id, indexes)只取指定来源条目，调用原retrieve_bm25并返回原命中结构，未知来源保留KeyError，不回退全库。助手已写常规格式检查与明确NotImplementedError占位，没有代填构建或检索主体。参数使用项目现有rank_bm25默认值；这是标签内BM25，与23,898,701条PubMed Lucene基线的库和后端不同，成绩不混比。
+
+两个函数完成后一次本地接线核对，再由用户运行完整dev检索子任务：2224事实＋708跨章节＝2932道有作者context的位置召回，764道拒答无正例位置，不纳入Recall分母，也不把空集合算0或1；后续开放式QA完整运行全部3696题。已有evaluate_beir_retrieval支持query_id范围回调，原save_beir_results可保存；入口／选题／qrels格式由助手增量接入原run_benchmark_eval.py，不新建根目录评测脚本、不代跑真实索引或搜索。检索成绩明确标记author-context口径，不根据召回分数重写医学gold。
+
+**整个接入顺序已明确。** 当前数据读取及范围检索→qa_core中LabelAnswer／answer_label_question／iter_label_answers的开放式作答→benchmark_eval及原入口中的作者参考答案判分、拒答和候选位置指标→普通RAG／全标签对照→evidence_review的标签任务准则与有限补查对照。新作答不得复用选择题schema或看gold任务类型；格式、保存、配置由助手处理，核心检索／生成／评测／路由由用户写。后续每组实验一次列全相关函数及逻辑，再一次验收后跑完整相应开发集，留出题不参与提示词调试；不把后续功能写成已实现。
+
+<a id="fdarxbench-retrieval-dev-preparation"></a>
+
+### 来源内BM25：函数及入口已验收，完整dev检索待运行
+
+用户完成build_bm25_by_source与retrieve_bm25_by_source，分组构建、来源表／索引对应、参数及k透传、未知来源不回退、输入保持等5项固定接口检查通过。不要求组内reset_index：现有检索使用iloc，保留原下标也能正确对应。报告results/fdarxbench_scoped_bm25_validation_01.json，真实索引构建和检索均0。
+
+本轮助手只增量处理原run_benchmark_eval.main的原生数据读取／选题／回调接线、CLI与保存I/O；核心检索与evaluate_beir_retrieval保持。--dataset-format默认beir、--split-manifest默认None；显式fdarxbench时只支持当前已实现的bm25范围检索，不误用旧改写或QA分支。--config及可选run_name风格保持，默认名称fdarxbench_bm25_scoped_{split}，显式本轮名fdarxbench_bm25_scoped_dev_01，无时间戳。原main的BEIR主体及main_qa／main_answer_review等定义AST保持。
+
+save_beir_results增量接收可选source_inputs：files为实际原件路径，document_ids为实际语料ID，query_ids为完整选定划分ID。默认None时仍读原BEIR三文件；原生调用保存labels／qa／split_manifest的SHA，不为保存器生成额外BEIR副本。query_subset_ids声明本次可计算位置召回的2932题，query_scope记录完整dev3696与实际2932，764条无正例题号保留在evaluation_scope.excluded_query_ids。原native adapter没有把拒答变成空集Recall=0或1。
+
+6项非医疗固定响应检查覆盖原有定义保持、实际原评分器到保存链、相同问题文本按query_id映射不同来源、无正例分母、防覆盖／原件变更先于构建、旧BEIR落盘保持，报告results/fdarxbench_retrieval_entry_validation_01.json。命中是固定接口替身，程序检查成绩不是医疗benchmark结果；没有构建／查询真实索引、调用LLM、读取.env或下载数据。CLI help及Bash语法已核对。
+
+用户执行：bash /home/wzh/clinical-evidence-rag/results/fdarxbench_bm25_scoped_dev_01_source_snapshot/user_terminal_command.sh。实际参数是--config configs --method bm25 --dataset-format fdarxbench --data-dir data/external/fdarxbench/raw/zenodo-22073747/source --split-manifest data/external/fdarxbench/prepared/label_split_v1.json --split dev --run-name fdarxbench_bm25_scoped_dev_01。预先保护三份结果、日志及资源文件，再核对源码／输入指纹，最后启动time -v与tee。脚本和6份源码／包装器快照位于同前缀_source_snapshot，准备记录为_preparation.json，status=prepared_not_executed；执行完成后不追改准备记录为成功，另核对实际日志、结果和资源。
+
+本次固定699个来源、32245个非空段落，rank_bm25.BM25Okapi，k1=1.5／b=0.75／epsilon=0.25，CPU；2932题由2224事实＋708跨章节构成，K=1/3/5/10，指标沿用原pytrec_eval的nDCG和Recall，语义明确为作者候选上下文位置。原始问题作query，检索回调只接问题、K、query_id所映射的公开set_id，不接gold答案或qrels。qrels只进离线评分；构建耗时不并入逐题latency_ms，整进程资源独立记录。结果尚未产生，不给预期分数、不据软件检查宣称收益；等真实输出分析后再进入开放式回答。
+
+<a id="fdarxbench-retrieval-dev-result"></a>
+
+### 2026-12-02完整dev2932题位置检索实测
+
+用户已执行fdarxbench_bm25_scoped_dev_01，实际源码／运行快照／清单、两份原件与冻结分组身份匹配；程序使用699来源、32245条非空段落，独立BM25参数1.5／0.75／0.25及K1/3/5/10与准备一致。完整dev3696中2224事实与708跨章节有作者候选位置，764拒答无正例位置在本子任务显式排除，题号保留，后续QA仍覆盖全部3696。未读取留出成绩或MIRAGE最终答案，没有LLM调用。
+
+| 类型 | 题数 | nDCG@10 | Recall@1 | Recall@3 | Recall@5 | Recall@10 | 找齐Top10作者位置 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| factual | 2224 | 0.656416 | 0.506054 | 0.648731 | 0.702186 | 0.762659 | 1574/2224=70.77% |
+| multihop | 708 | 0.717531 | 0.341808 | 0.622175 | 0.729520 | 0.843220 | 503/708=71.05% |
+| 全部有位置题 | 2932 | 0.671173 | 0.466393 | 0.642318 | 0.708786 | 0.782113 | 2077/2932=70.84% |
+
+全局nDCG@1/3/5为0.579809／0.617377／0.645001。平均Recall按每题命中作者位置的比例再平均；“78.21%”不是题目命中率、答案准确率或医学支持率。跨章节每题有两个不同位置，全部找到503题，仍有205题未全覆盖；单凭两类Recall高低也不能推断推理难度。作者context内含false及未标has_answer的候选，部分文本跨段，原始标注未修改；需要下一步开放式作答与参考答案判分才能检验回答效果。
+
+**核验。** 保存2932条、题号与冻结开发位置题完全对应；逐题原问题保持、命中ID唯一、返回数量为min(10,该标签非空段落数)、全部分数有限。每个命中均属于题目给定set_id，跨来源0。run的ID／分数与逐题文件一致，原pytrec_eval从保存run复算及独立二值Recall／DCG／IDCG公式对2932×8项均一致；各项均值与摘要相同，input_sha256及5份实际评分源码与准备／快照保持。验证只读已有结果和原件，不重新建索引或搜索。完整validation.json与initial_audit.json同运行前缀保存。
+
+**同分口径。** 42题返回的10条内部有相同分数；本次pytrec-eval-terrier 0.5.11的评分与“分数降序，同分文档ID降序”逐项一致。原检索结果保留NumPy stable顺序，两种顺序导致5题部分nDCG不同，其中1题的Recall@3／@5不同：按原展示序全局为0.6421476143／0.7086156890，正式TREC评分为0.6423181463／0.7087862211。两者R@1和R@10相同。保留正式TREC协议、原始run／显示序和差异记录，不改分数伪造次序，不为本诊断修改核心／测试或重跑整组。score_order_audit.json记录实际受影响ID；后续比较沿用相同评分口径。
+
+**成本。** 全部逐题retrieve_fn均值0.196663ms、中位0.186066ms；该阶段包含分词／打分，不包含读取、索引构建、评分和保存。整进程3.91秒、user8.41秒／system0.40秒、峰值RSS663876KiB约648.3MiB、退出0、无交换；程序调用模型0次。不要把逐题0.197ms写成含导入／构建的端到端延迟，也不将多核user时间当墙钟耗时。五份真实原件的SHA已保存在validation.json；准备记录继续保留prepared_not_executed历史状态，没有事后追改为成功。
+
+**复现工具。** 收尾时把被Git忽略的下载快照整理成scripts/data/prepare_fdarxbench.py，与prepare_nfcorpus、prepare_mirage_data同层；旧prepare_drug_sources针对已退出的v3 DailyMed／NIH抓取，不承担此公开benchmark协议。新工具首次准备固定ZIP及白名单原件、原LICENSE／README、统计清单及标签划分；已有材料只核对不覆盖，--verify-only不联网、不写数据。当前只执行该核对模式，重新计算的整个划分对象与既有清单完全一致，SHA仍5b1e388fb2e64e19e7844a00f4e4915c9941968baf58e24ee452866b3434de2c；不能声称历史下载由新脚本完成。下载／原文件与实际01运行快照均保留。新克隆可运行python -m scripts.data.prepare_fdarxbench，再使用上节原评测CLI复现；实际下载和检索仍由用户执行。
+
+本阶段收尾提交数据读取、用户范围检索、入口／保存扩展、持久准备工具及真实报告；不混入用户Notebook删除／编辑器设置／未完成改写草稿或其他空白改动。下一阶段按固定Top10先接开放式标签回答与判分，仍复用原qa_core／benchmark_eval／入口／保存。模型只接公开问题、产品身份及实际证据，答案及标准任务类别只在生成后用于评分，拒答与技术失败分开，保持全部3696题分母；暂不继续针对本次Recall调参或添加检索模型。
+
+### 用药：先接入FDARxBench的指定说明书问答
+
+[作者仓库固定benchmark版本说明](https://github.com/xiongbetty/FDARxBench/tree/benchmark)声明700份FDA处方药说明书、17,223题，含factual 9,888、multihop 3,400、refusal 3,935；提供labels.jsonl、qa.jsonl及段落索引。当前是发布者数量，待下载后统计确认，不写成已构建的项目语料。[论文v2](https://arxiv.org/html/2603.19539v2)说明资料来自FDALabel，题目经专家指导的LLM生成与过滤；3位FDA审评人员对50个生成问题进行校准标注。这是公开研究benchmark，不是FDA官方认证测试，也不是17,223题全部经专家逐题审核。
+
+[固定Zenodo归档](https://zenodo.org/records/22073747)为benchmark版、17.1MB ZIP，发布者MD5为082aac4197dd8eac269aa2387c4c04a2，归档及仓库声明Apache-2.0。保存原LICENSE、README与第三方来源归属；不把此声明扩大成所有底层药品内容均无第三方权利，也不将历史标签作为当前版本说明书。
+
+必须遵守的原生协议来自[作者检索准备实现](https://github.com/xiongbetty/FDARxBench/blob/benchmark/src/fdarxbench/retrieval/prepare_retrieval_corpus.py)：题目给定set_id，只在该份标签的全部chunks中检索。QA里的context是作者候选上下文标注，不能拿它构建实际候选库或提前传给模型；本地已发现部分带has_answer=false，不能统称全部支持证据。answer不进入生成输入。跨章节指同一标签内推理，不是跨指南／论文。refusal只表示目标标签缺少所问信息，不能解释成医学界不存在答案；正式对照不通过检索其他产品或网络答案消除这种缺口。产品身份来自题目给定set_id，本阶段不能宣称已实现从模糊药名识别正确产品。
+
+[作者生成与评分说明](https://raw.githubusercontent.com/xiongbetty/FDARxBench/benchmark/README.md)中的题目是开放式回答；评分A／B／C表示正确／错误／未尝试，不是给生成模型的三个选项。不能为了复用answer_multiple_choice而伪造选择题。按[作者评分模板](https://github.com/xiongbetty/FDARxBench/blob/benchmark/src/fdarxbench/evaluation/grader_template.py)保留参考答案与独立judge输入边界；LLM judge是评测工具，不是医生真值。另按任务单独报告拒答识别、错误拒答和标准段落引用覆盖，不将合法拒答混成技术error；引用重合也不自动证明所有医学主张被支持。
+
+**与现成仓库的差异。** 作者已给数据、提示词准备与判分工具；我们计划在现有模块接入产品范围约束、检索和证据不足路由，记录逐轮证据与成本。检验的是：第一轮漏了必要章节时补查能否补齐，以及目标说明书没有答案时能否停止。全标签输入作为对照，标准段落输入仅作单独标记的诊断，不能作为普通检索成绩。当前没有这些任务的项目实测，Agent不预设比普通RAG更好，也不为触发图而强制隐藏证据。
+
+已检查的README和论文未给出可直接采用的官方train/dev/test划分。下载后先核对原件、题号及标签关联，再冻结项目自己的分组开发／留出协议；至少以set_id隔离，并检查同成分或近重复标签的泄漏。若使用自划分，公开写明规则、种子、ID清单及各任务数量，不称为官方划分。测试标签全文属于检索库不等于可读取其标准答案调参。
+
+| 其他用药候选 | 公开材料与条件 | 本轮取舍 |
+| --- | --- | --- |
+| [Google Health RxQA](https://github.com/Google-Health/rxqa) | 公开300道OpenFDA选择题，药师修订；代码Apache-2.0、标注CC BY 4.0。CSV有选项和答案，无现成set_id及证据段落标注；英国BNF部分未公开 | 保留作额外用药推理验证，不能凭题目答案宣称引用定位成绩 |
+| [MedicationQA](https://github.com/abachaa/Medication_QA_MedInfo2019) | 674组消费者用药问答，有来源标注，CC BY 4.0；历史网页需另外核对可访问性与版本 | 作为补充候选，当前优先采用可按段落评价的标签任务 |
+
+### 多模态：字段抽取与全文OCR分开验证
+
+| 候选 | 数量、材料和许可 | 能证明的范围与尚待核对项 |
+| --- | --- | --- |
+| [MedRepBench论文](https://arxiv.org/abs/2508.16674)与[作者数据卡](https://huggingface.co/datasets/MedRepBench/MedRepBench) | 论文报1,925份脱敏中文报告图；有名称、值、单位、范围、异常标记五字段标签；CC BY-NC 4.0 | 优先候选，用于报告字段抽取；官方指标按每图gold条目数截断后算五字段召回。HF自动浏览器当前显示约1.93k且有加载错误，需下载原始元数据与图片后确认有效样本；不凭浏览器报错断定原数据损坏。不宣称已有全文／bbox真值或CT指南匹配金标，非商业限制须保留 |
+| [ClinOCR-Bench作者数据卡](https://huggingface.co/datasets/ClinOCR-Bench/ClinOCR-Bench)与[仓库](https://github.com/ClinOCR-Bench/ClinOCR-Bench) | 384张外部作者合成的临床扫描文档，含干净转写及多种退化，MIT | 用于全文OCR与退化鲁棒性，不冒充真实患者报告；遵循作者train/test及示例协议，不能称为模板完全隔离。全文指标不能证明下游诊疗正确 |
+
+多模态暂不下载大包或选模型。后续先比较OCR后抽取与视觉模型直接抽取；干净转写／标准字段输入属于诊断对照，不能与真实OCR结果混用。两项benchmark仍不足以验收“CT报告事实→指南适用条件→处理结论”全链，也不提供指南／说明书／文献三源联合标准答案；这些产品目标保持待完成，不能以新题库数量替代。
+
+### 当前执行项与随后的一次完整改动
+
+本次用户命令：bash results/fdarxbench_source_download_01_source_snapshot/user_terminal_command.sh。下载到data/external/fdarxbench/raw/zenodo-22073747，保存固定ZIP、白名单原文件、source_manifest.json；终端显示单文件进度、实际文档／题目／任务／段落数量、字段类型与标识关联，日志和资源记录同名保存在results。先保护旧记录，HTTP失败或MD5不匹配即停止，不覆盖或自动删除原件。采集快照只做I/O与格式统计，不安装作者包、不执行作者代码、不打印标准答案。
+
+下载后根据实际字段一次明确以下现有文件的增量合同，再由用户写核心：benchmark_data.py的原始标签／开放题读取和标准答案隔离；qa_core.py及既有schema模块的开放式回答；benchmark_eval.py的标准段落与拒答指标；evidence_review.py的说明书范围与停止准则；run_benchmark_eval.py和retrieval_results_io.py的接入与保存。正式修改前核对哪些现有函数能复用，不把新增函数数量或名字当作既定成果。助手负责格式、配置、保存与命令；用户完成后一次本地接线验收，再直接运行预先冻结的完整开发集，不重复新增三题／八题教学实验。
 
 <a id="bounded-evidence-retrieval-plan"></a>
 
