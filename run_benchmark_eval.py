@@ -212,9 +212,12 @@ def main_qa(config_dir, benchmark_path,
             model_name, 
             mode, task=None, limit=None, run_name=None, retrieve_fn=None, retrieval_config=None, k=32,
             method="bm25", evidence_path=None, cache_dir=None, embedding_model="bge_small",
-            index_path=None, agentic_retrieval=False, max_retrieval_rounds=2):
+            index_path=None, agentic_retrieval=False, max_retrieval_rounds=2, review_task="clinical_decision"):
     from importlib.metadata import version  # 记录本次实际使用的图框架版本。
+    if type(review_task) is not str: raise TypeError("review_task must be a string")  # 评估目标由调用方显式提供。
+    if review_task not in ("clinical_decision", "research_qa"): raise ValueError("invalid review_task")  # 保留临床决策与研究问答两种准则。
     if type(agentic_retrieval) is not bool: raise TypeError("agentic_retrieval must be a boolean")  # 不将字符串或整数当作开关。
+    if review_task == "research_qa" and not agentic_retrieval: raise ValueError("research_qa requires agentic_retrieval")  # 非默认评估目标只用于实际启用的证据图。
     if agentic_retrieval:
         if mode != "rag": raise ValueError("agentic_retrieval requires rag mode")  # 证据图用于检索增强问答。
         if type(max_retrieval_rounds) is not int: raise TypeError("max_retrieval_rounds must be an integer")  # 预算不接受布尔值。
@@ -306,6 +309,7 @@ def main_qa(config_dir, benchmark_path,
                 
         evidence_control = {  # 同一份参数同时供构图及运行记录使用。
             "enabled": agentic_retrieval,  # 是否启用有限补查。
+            "review_task": review_task if agentic_retrieval else None,  # 保存本次实际使用的评估目标。
             "framework": "langgraph" if agentic_retrieval else None,  # 普通RAG不声明使用图。
             "framework_version": version("langgraph") if agentic_retrieval else None,  # 固定实际框架版本。
             "max_retrieval_rounds": max_retrieval_rounds if agentic_retrieval else None,  # 总检索上限，包含初查。
@@ -316,7 +320,12 @@ def main_qa(config_dir, benchmark_path,
         llm, llm_config = build_llm(config_dir, model_name, env_path=root / ".env")  # 输入检查后构造整批共用的客户端及公开信息。
         evidence_graph = None  # 普通RAG不使用证据图，启用后整批复用同一张图。
         if agentic_retrieval:
-            evidence_graph = build_evidence_retrieval_graph(retrieve_fn=retrieve_fn, llm=llm, rrf_constant=evidence_control["rrf_constant"])
+            evidence_graph = build_evidence_retrieval_graph(
+                retrieve_fn=retrieve_fn,
+                llm=llm,
+                rrf_constant=evidence_control["rrf_constant"],
+                review_task=evidence_control["review_task"],  # 参数与运行记录使用同一取值。
+            )
         
         records = iter_question_answers(  # 执行批量问答。
             questions_df,  # 本批题目。
@@ -532,9 +541,12 @@ if __name__ == "__main__":
     parser.add_argument("--index", type=Path, default=None)
     parser.add_argument("--agentic-retrieval", action="store_true", default=False, help="在RAG问答中启用证据评估和有限补查")  # 不传时保持原单次检索。
     parser.add_argument("--max-retrieval-rounds", type=int, default=2, help="证据图允许的总检索轮数，包含初查，默认2")  # 只在启用证据图时使用。
+    parser.add_argument("--review-task", choices=["clinical_decision", "research_qa"], default="clinical_decision", help="证据评估目标：临床决策或文献研究问答")  # 与选择题库子任务的--task分开。
     
                             
     args = parser.parse_args()
+    if args.review_task == "research_qa" and not args.agentic_retrieval:
+        parser.error("--review-task research_qa requires --agentic-retrieval")  # 避免非默认评估目标被静默忽略。
     if args.agentic_retrieval and (args.benchmark is None or args.answer_results is not None or args.mode != "rag"):
         parser.error("--agentic-retrieval requires --benchmark and --mode rag, without --answer-results")  # 在创建客户端或加载索引前拒绝分支冲突。
     if not args.use_feedback and args.review_results is None:  # 关闭反馈只对复用旧审查的修订分支有意义。
@@ -582,6 +594,7 @@ if __name__ == "__main__":
                     index_path=index_path,
                     agentic_retrieval=args.agentic_retrieval,
                     max_retrieval_rounds=args.max_retrieval_rounds,
+                    review_task=args.review_task,  # 将命令行选择转交QA入口。
                 )  # 返回评分、用量、耗时及逐题评分。
         print(json.dumps({key: summary[key] for key in ("metrics", "generation", "latency")}, ensure_ascii=False, indent=2))  # 显示QA评分、用量和耗时，逐题详情保存在文件中。
         
