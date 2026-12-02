@@ -187,4 +187,105 @@ def evaluate_multiple_choice(questions_df, gold_answers, answer_records):
     }
     
     return eval_df, summary
+
+
+def evaluate_label_answers(questions_df, gold_answers, answer_records):  # 汇总开放式标签回答与独立判分，技术失败仍保留在分母。
+    if not isinstance(questions_df, pd.DataFrame): raise TypeError("questions_df must be a DataFrame")  # 不改变旧选择题评分接口。
+    if questions_df.empty: raise ValueError("questions_df is empty")  # 不计算没有样本的准确率。
+    if questions_df["id"].duplicated().any(): raise ValueError("duplicate question ID")  # 不将同题重复计算。
+    if type(gold_answers) is not dict: raise TypeError("gold_answers must be a dictionary")  # 标准文本与类别仍在独立字典中。
+    if set(questions_df["id"]) != set(gold_answers): raise ValueError("question IDs differ from gold IDs")  # 不按成功回答筛选标注。
+    record_map = {}  # 用题号关联结果，不用问题文本或列表位置。
+    for record in answer_records:  # 可接收保存器回读的完整记录序列。
+        if type(record) is not dict: raise TypeError("answer record must be a dictionary")  # 逐条核对容器类型。
+        query_id = record["query_id"]  # 缺少题号保留KeyError。
+        if query_id in record_map: raise ValueError("duplicate answer record ID")  # 不静默覆盖失败或重复记录。
+        if type(record["result"]) is not dict: raise TypeError("answer result must be a dictionary")  # 技术失败也需完整结果包。
+        if record["result"]["status"] not in ("ok", "error"): raise ValueError("unknown label answer status")  # 合法拒答仍属于ok，而非接口错误。
+        grading_result = record["grading_result"]  # None表示未发生判分调用，不伪造零成本响应。
+        if grading_result is not None and type(grading_result) is not dict: raise TypeError("grading_result must be a dictionary or None")  # 与单次判分输出保持一致。
+        if grading_result is not None:  # 实际发生的判分调用须有明确的结果状态。
+            if grading_result["status"] not in ("ok", "error"): raise ValueError("unknown label grading status")  # 不将未知状态归入答错。
+            if grading_result["status"] == "ok" and grading_result["grade"]["grade"] not in ("A", "B", "C"): raise ValueError("unknown label grade")  # 无效等级属于输入问题。
+        record_map[query_id] = record  # 原始回答和判分都保持不变。
+    if set(record_map) != set(gold_answers): raise ValueError("answer IDs differ from gold IDs")  # 所有固定参评题都必须保留。
+    for query_id, record in record_map.items():  # 关联完整后校验逐题评分所需的字段。
+        question_type = gold_answers[query_id]["question_type"]  # 标准类别只在离线评分使用。
+        if question_type not in ("factual", "multihop", "refusal"): raise ValueError("unknown gold question_type")  # 防止错误类别进入分组指标。
+        result = record["result"]  # 生成失败无需读取answer正文。
+        if result["status"] == "ok":  # 仅成功生成结果具有有效回答结构。
+            if type(result["answer"]) is not dict: raise TypeError("successful answer must be a dictionary")  # 不接受None或字符串替代结构化回答。
+            if type(result["answer"]["answerable"]) is not bool: raise TypeError("answerable must be a boolean")  # None及整数不能充当拒答标记。
+            if result["answer"]["answerable"] is True and question_type != "refusal" and record["grading_result"] is None: raise ValueError(f"missing required grading result: {query_id}")  # 流水线缺项不伪装成模型答错。
+    eval_rows = list()
+    for _, question in questions_df.iterrows():
+        query_id = question["id"]  # 当前题号，question是遍历问题表取得的行。
+        record = record_map[query_id]  # 按题号取得完整运行记录。
+        question_type = gold_answers[query_id]["question_type"]  # factual、multihop或refusal。
+        result = record["result"]  # 回答生成的结果包。
+        grading_result = record["grading_result"]  # 判分结果包，未调用时为None。
+        answer_status = result["status"]  # 回答生成是否成功。
+        grading_status = grading_result["status"] if grading_result is not None else None  # 不读取None的字段。
+        predicted_answerable = None  # 生成失败时保持None，不能当成合法拒答。
+        correct = 0  # 默认不得分，满足正确条件时再改成1。
+        status = answer_status  # 本题整体技术状态；判分失败时还需改成error。
+        
+        if answer_status == "ok":
+            predicted_answerable = result["answer"]["answerable"]
+            
+            if predicted_answerable is False:
+                correct = int(question_type == "refusal")     
+            elif question_type == "refusal": # 模型回答了拒答的问题
+                correct = 0
+            elif grading_status == "error":
+                status = "error"
+            else:
+                correct = int(grading_result["grade"]["grade"] == "A")
+
+        eval_rows.append({
+        "query_id": query_id,  # 当前题号。
+        "question_type": question_type,  # 标准问题类别。
+        "answer_status": answer_status,  # 生成阶段状态。
+        "grading_status": grading_status,  # 判分阶段状态，未调用时为None。
+        "predicted_answerable": predicted_answerable,  # 有效回答的可答判断，生成失败为None。
+        "status": status,  # 本题整体技术状态。
+        "correct": correct,  # 本题得分，只能是0或1。
+        })
+        
+    eval_df = pd.DataFrame(eval_rows)
     
+    accuracy = eval_df["correct"].mean()
+    per_question_type = {}
+    
+    groups = eval_df.groupby("question_type", sort=False)  # 按标准类别分组，不能按统一为fdarxbench的task分组。
+    for question_type, group in groups:
+        per_question_type[question_type] = {
+            "query_count": len(group),  # 当前类别的题目数。
+            "accuracy": float(group["correct"].mean()),  # 当前类别的准确率。
+        }
+    
+    macro_accuracy = sum(item["accuracy"] for item in per_question_type.values()) / len(per_question_type)  # 各类别准确率等权平均。
+    gold_refusal = eval_df["question_type"].eq("refusal")  # 哪些题的标准类别是拒答。
+    predicted_refusal = eval_df["predicted_answerable"].eq(False)  # 哪些题被模型合法拒答；None不会算进去。
+    tp = (gold_refusal & predicted_refusal).sum()
+    predicted_refusal_count = predicted_refusal.sum()
+    gold_refusal_count = gold_refusal.sum()
+    
+    precision = tp / predicted_refusal_count if predicted_refusal_count != 0 else 0
+    recall = tp / gold_refusal_count if gold_refusal_count != 0 else 0
+    refusal_f1 = 2 * precision * recall / (precision + recall) if precision + recall > 0 else 0.0  # 先检查分母，再计算。
+    
+    summary = {
+        "query_count": len(eval_df),  # 全部参评题数，包含失败题。
+        "ok_count": int(eval_df["status"].eq("ok").sum()),  # 所需调用均技术成功的题数。
+        "error_count": int(eval_df["status"].eq("error").sum()),  # 生成或所需判分失败的题数。
+        "accuracy": float(accuracy),  # 按全部题目计算的准确率。
+        "macro_accuracy": float(macro_accuracy),  # 各问题类别准确率的平均值。
+        "per_question_type": per_question_type,  # 分类别题数与准确率。
+        "refusal": {
+            "precision": float(precision),  # 预测拒答中正确拒答的比例。
+            "recall": float(recall),  # 标准拒答题中成功拒答的比例。
+            "f1": float(refusal_f1),  # 拒答精确率与召回率的调和平均。
+        },
+    }
+    return eval_df, summary  # 返回逐题评分表及汇总指标。

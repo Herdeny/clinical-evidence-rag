@@ -93,6 +93,36 @@ def load_fdarxbench_dataset(labels_path, qa_path):  # 将作者原件适配为�
     if not questions: raise ValueError("FDARxBench questions are empty")  # 不返回无题目的可运行数据集。
     return labels_by_set_id, corpus_df, pd.DataFrame(questions), gold_answers  # 同时支持全标签对照、实际检索、盲测生成及离线评分。
 
+
+def load_fdarxbench_split(data_dir, split_manifest, *, split="dev"):  # 检索及问答共用原件校验和固定划分读取。
+    import hashlib  # 划分内容与其绑定的原件都保留内容指纹。
+    data_dir = Path(data_dir).resolve()  # 目录沿用作者归档的source布局。
+    split_manifest = Path(split_manifest).resolve()  # 使用已冻结的项目分组，不重新随机选题。
+    paths = {"data/labels/labels.jsonl": data_dir / "data/labels/labels.jsonl", "data/qa/qa.jsonl": data_dir / "data/qa/qa.jsonl"}  # 不复制为其他benchmark格式。
+    split_bytes = split_manifest.read_bytes()  # 解析和身份记录使用相同字节。
+    split_data = json.loads(split_bytes)  # 读取调用方明确给出的清单。
+    input_sha256 = {str(split_manifest): hashlib.sha256(split_bytes).hexdigest()}  # 同时记录划分文件身份。
+    for name, path in paths.items():  # 在选择题目之前确认原件仍与划分绑定。
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()  # 两份原件规模有限，沿用现有内容核对方式。
+        if digest != split_data["source_sha256"][name]: raise ValueError(f"source changed since split freezing: {name}")  # 不静默接受改变后的数据。
+        input_sha256[str(path)] = digest  # 运行配置使用实际输入路径。
+    labels, corpus_df, questions_df, gold_answers = load_fdarxbench_dataset(paths["data/labels/labels.jsonl"], paths["data/qa/qa.jsonl"])  # 共用已完成的原生适配。
+    selected = split_data["splits"][split]  # 未知划分保持明确的KeyError。
+    selected_ids = selected["query_ids"]  # 清单决定题目集合及顺序。
+    if type(selected_ids) is not list: raise TypeError("split query_ids must be a list")  # 不以集合转换掩盖原始容器问题。
+    if not selected_ids or len(selected_ids) != len(set(selected_ids)): raise ValueError("split query_ids must be nonempty and unique")  # 固定分母不允许空集或重复。
+    if not set(selected_ids) <= set(questions_df["id"]): raise ValueError("split contains unknown query IDs")  # 不静默丢题。
+    selected_questions = questions_df.set_index("id").loc[selected_ids].reset_index()  # 严格保持冻结的题目顺序。
+    if set(selected_questions["set_id"]) != set(selected["set_ids"]): raise ValueError("split label membership differs from its query IDs")  # 产品范围与题目集合须一致。
+    selected_gold = {query_id: gold_answers[query_id] for query_id in selected_ids}  # 标注仅用于该划分的离线评分。
+    data_config = {  # 只返回可序列化的数据身份及划分条件。
+        "data_dir": str(data_dir), "split": split, "label_count": len(labels),  # 完整候选语料与参评问题分开记录。
+        "question_label_count": len(selected["set_ids"]), "split_query_count": len(selected_ids),  # 问答分母包括拒答题。
+        "split_manifest_path": str(split_manifest), "split_manifest_sha256": hashlib.sha256(split_bytes).hexdigest(),  # 保存实际清单身份。
+        "split_protocol": split_data["protocol"], "input_sha256": input_sha256,  # 不称为作者官方划分。
+    }  # 不将标准答案放进模型配置或上下文提供器。
+    return labels, corpus_df, selected_questions, selected_gold, data_config  # 两种评测入口共用相同选择结果。
+
 def load_beir_dataset(data_dir, *, split="dev"):    
     data_dir_path = Path(data_dir).resolve()
     qrels_dir_path = data_dir_path / "qrels" / f"{split}.tsv"

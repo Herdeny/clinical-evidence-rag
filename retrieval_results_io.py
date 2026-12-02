@@ -92,9 +92,10 @@ def save_qa_results(records, *, score_fn, config, run_name, result_dir):  # 保�
         raise TypeError("score_fn must be callable")  # 在消费生成器前拒绝类型错误。
     def summarize(saved):  # 只为已经写入的QA记录生成摘要。
         eval_df, metrics = score_fn(saved)  # 生成结束后使用传入的评分回调汇总结果。
+        label_qa = config.get("qa_format") == "label_open_ended"  # 原生开放式问答有独立的生成后判分阶段。
         token_fields = ("input_tokens", "output_tokens", "total_tokens")  # 沿用原有用量汇总口径。
-        stage_results = {"answer": [], "evidence_review": [], "query_rewrite": []}  # 只收集实际发生的模型调用，不重复计入终态副本。
-        measured = {field: [] for field in ("retrieve_latency_ms", "qa_latency_ms", "evidence_latency_ms", "review_latency_ms", "rewrite_elapsed_ms")}  # 分开整题、整图和单次调用。
+        stage_results = {stage: [] for stage in (("answer", "grading") if label_qa else ("answer", "evidence_review", "query_rewrite"))}  # 只收集当前任务实际发生的阶段。
+        measured = {field: [] for field in (("context_latency_ms", "qa_latency_ms", "grading_latency_ms") if label_qa else ("retrieve_latency_ms", "qa_latency_ms", "evidence_latency_ms", "review_latency_ms", "rewrite_elapsed_ms"))}  # 全标签材料取用不冒称检索耗时。
         graph_states = []  # 普通RAG没有证据图状态。
         for record in saved:  # 未作答题和失败题同样保留轨迹与已经发生的成本。
             result = record["result"]  # 最终问答结果可能来自模型，也可能表示未进入问答阶段。
@@ -115,7 +116,13 @@ def save_qa_results(records, *, score_fn, config, run_name, result_dir):  # 保�
                         measured[elapsed_field].append(item[elapsed_field])  # 使用该次调用原有计时。
             if record.get("qa_latency_ms") is not None or (state is None and result["status"] != "unanswered"):  # 图未作答时没有QA调用；旧记录默认每题调用一次QA。
                 stage_results["answer"].append(result)  # 不把图失败的派生结果当作额外模型调用。
-            for field in ("retrieve_latency_ms", "qa_latency_ms", "evidence_latency_ms"):
+            if label_qa:  # None表示没有判分调用，不计作未知用量。
+                grading_result = record["grading_result"]  # 只读取实际逐题记录，不复制生成结果。
+                if grading_result is not None:  # 解析或接口失败的判分仍是一轮实际调用。
+                    if record["grading_latency_ms"] is None: raise ValueError("grading call is missing its latency")  # 不漏记已经执行的阶段。
+                    stage_results["grading"].append(grading_result)  # 已知失败用量照常计入。
+                elif record["grading_latency_ms"] is not None: raise ValueError("grading latency exists without a grading call")  # 不把跳过判分写成实际调用。
+            for field in (("context_latency_ms", "qa_latency_ms", "grading_latency_ms") if label_qa else ("retrieve_latency_ms", "qa_latency_ms", "evidence_latency_ms")):
                 if record.get(field) is not None:
                     measured[field].append(record[field])  # 未执行阶段不伪造零耗时。
 
@@ -141,18 +148,19 @@ def save_qa_results(records, *, score_fn, config, run_name, result_dir):  # 保�
             "query_count": len(saved),  # 全部已保存题目，包括未作答题。
             **call_summaries.pop("all"),  # 总成本覆盖评估、改写和最终问答。
             "answer_generation_call_count": len(stage_results["answer"]),  # 实际进入最终问答的次数。
-            "evidence_review_call_count": len(stage_results["evidence_review"]),  # 所有证据评估调用。
-            "query_rewrite_call_count": len(stage_results["query_rewrite"]),  # 所有定向查询生成调用。
+            **({"grading_call_count": len(stage_results["grading"])} if label_qa else {"evidence_review_call_count": len(stage_results["evidence_review"]), "query_rewrite_call_count": len(stage_results["query_rewrite"])}),  # 原QA计数字段保持，标签QA额外列出独立判分。
             "by_stage": call_summaries,  # 各阶段独立列出调用状态与token统计。
             "count_scope": "query_count counts saved questions; call_count, ok_count and error_count count actual model calls.",
-            "usage_scope": "Actual answer calls and all evidence-review/query-rewrite history entries; includes known failed-call usage; excludes terminal-result copies and unknown or partial usage.",
+            "usage_scope": "Actual answer and grading calls; includes known failed-call usage; excludes skipped grading and unknown or partial usage." if label_qa else "Actual answer calls and all evidence-review/query-rewrite history entries; includes known failed-call usage; excludes terminal-result copies and unknown or partial usage.",  # 两类任务分别明确成本范围。
         }
         scopes = {
             "retrieve_latency_ms": "sum of retrieval calls per question; excludes evidence review, query rewriting and answer generation",
-            "qa_latency_ms": "per final answer-generation call; excludes the evidence graph",
+            "qa_latency_ms": "per answer-generation model call; excludes context acquisition and answer grading" if label_qa else "per final answer-generation call; excludes the evidence graph",  # 原生成计时范围保持，标签任务明确排除取材与判分。
             "evidence_latency_ms": "graph.invoke wall time per question; includes retrieval, evidence review, query rewriting and graph overhead",
             "review_latency_ms": "per evidence-review model call",
             "rewrite_elapsed_ms": "per query-rewrite model call",
+            "context_latency_ms": "per context-provider call; source-scoped retrieval or full-label lookup; excludes index construction, answer generation and grading",  # 不将全标签查表标成检索。
+            "grading_latency_ms": "per actual answer-grading model call; excludes skipped grading and answer generation",  # 不与生成或取材时间相加。
         }
         latency = {}  # 不把整图耗时与内部阶段耗时相加。
         for field, values in measured.items():

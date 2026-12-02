@@ -444,6 +444,135 @@ save_beir_results增量接收可选source_inputs：files为实际原件路径，
 
 本阶段收尾提交数据读取、用户范围检索、入口／保存扩展、持久准备工具及真实报告；不混入用户Notebook删除／编辑器设置／未完成改写草稿或其他空白改动。下一阶段按固定Top10先接开放式标签回答与判分，仍复用原qa_core／benchmark_eval／入口／保存。模型只接公开问题、产品身份及实际证据，答案及标准任务类别只在生成后用于评分，拒答与技术失败分开，保持全部3696题分母；暂不继续针对本次Recall调参或添加检索模型。
 
+<a id="fdarxbench-open-qa-dev-result"></a>
+
+### FDARxBench开放式问答完整dev对照：2026-12-03实测
+
+本轮采用已固定的作者benchmark归档、原说明书chunks及项目label_split_v1分组开发集，同一顺序的3,696题包含factual 2,224、multihop 708、refusal 764；13,511留出及MIRAGE最终7,663题不评分。生成模型为deepseek-flash，离线参考答案判分为deepseek-v4-pro，两个现有配置均temperature=0、max_tokens=2048、max_retries=0、thinking disabled。每组各一次生成和实际需要的判分，两组并行运行、每组内部逐题串行。
+
+两个条件保持公开问题、指定set_id、模型、提示词及评分规则一致：
+
+- `fdarxbench_bm25_retrieved_dev_3696_01`：复用来源内BM25，k1=1.5、b=0.75、epsilon=0.25，最多10段，实际每题5—10段。
+- `fdarxbench_full_label_dev_3696_01`：同一指定说明书的全部非空原段落，实际5—173段，正文和原位置不改、不按字符或K截断，不构建或搜索索引。
+
+生成接口只接原问题、药品名称、材料方式及实际段落ID／正文，不接参考答案、作者候选位置或标准任务类别。生成后，成功且answerable=True的非refusal标准题才离线调用judge；其余题不判分，None不算一次未知调用。有效False仅在gold refusal时正确；有效True且非refusal只在grade A时正确，B/C计0而非技术错误。全部题目保留在分母。本项目中文结构化提示、模型及分组与作者论文条件不同，不宣称论文同条件复现。
+
+| 类型／指标 | Top-10检索 | 全标签 |
+| --- | ---: | ---: |
+| 全部正确数／题数 | 3,098／3,696 | 3,360／3,696 |
+| Accuracy | 0.8382034632 | 0.9090909091 |
+| Macro-accuracy，三类等权 | 0.8620735234 | 0.9196005916 |
+| factual正确／题数 | 1,778／2,224 | 1,983／2,224 |
+| factual Accuracy | 0.7994604317 | 0.8916366906 |
+| multihop正确／题数 | 570／708 | 626／708 |
+| multihop Accuracy | 0.8050847458 | 0.8841807910 |
+| refusal正确／题数 | 750／764 | 751／764 |
+| 拒答Precision | 0.8241758242 | 0.9364089776 |
+| 拒答Recall | 0.9816753927 | 0.9829842932 |
+| 拒答F1 | 0.8960573477 | 0.9591315453 |
+| 非拒答gold中模型拒答 | 160 | 51 |
+| 拒答gold中模型作答 | 14 | 13 |
+| 技术错误 | 0 | 0 |
+
+Top-10共2,772次离线判分：A 2,348、B 422、C 2；全标签2,881次：A 2,609、B 272。其余正确分来自有效拒答，不是漏掉判分记录。生成status=ok、结构化返回有效、引用ID合法与内容被判正确是不同指标。
+
+**双向变化与位置诊断。** 两组共同正确3,029题、共同错误267题；全标签331改善／69退步，净增加262题，即7.0887个百分点。事实题258改善／53退步，跨章节72／16，拒答1／0。不能只报告331条改善或把全标签当理论正确率上界。
+
+| Top-10对作者候选位置的覆盖 | 题数 | Top-10正确 | 全标签正确 | 全标签改善／退步 |
+| --- | ---: | ---: | ---: | ---: |
+| 有原位置未检入 | 855 | 403 | 665 | 290／28 |
+| 作者位置全部已检入 | 2,077 | 1,945 | 1,944 | 40／41 |
+
+分组只覆盖有作者位置的2,932题，不含refusal。位置未齐组净增加262题，位置齐组净减少1题，另refusal净增加1题；这支持将材料覆盖作为下一阶段排查重点。作者context包含未确认支持的候选和跨段文本差异，因此位置齐不证明医学充分，位置未齐也不证明当前段落无法回答；该关联不能单独证明全部增益由漏检修复造成。两组各一次生成及judge仍有变动可能。保存回答中1,164题answer_text逐字相同，未发现相同实际judge输入却取得不同等级的题；这不构成judge可靠性的独立评测。
+
+Top-10在160道非refusal标准题中输出有效False，全标签后91题被判正确、26题作答但仍判错、43题继续拒答。这里的“任务错误拒答”是与整份目标说明书标注比较的结果；模型在当前检索片段不足时选择False可以符合生成指令，不能据此声称模型把整份标签或医学界的答案判为不存在。后续补查应依据运行时可见的具体材料缺口，不用gold类别、参考答案、作者位置或全标签对照成绩决定路由。
+
+**实际调用和成本。** 下表都是这次完整重跑，不包含此前覆盖的462条中断记录、调试或未保存的在途请求；旧已保存响应成本摘要仍在preparation.json的parallel_execution.superseded_attempts。
+
+| 项目 | Top-10检索 | 全标签 |
+| --- | ---: | ---: |
+| 生成调用 | 3,696 | 3,696 |
+| 离线判分调用 | 2,772 | 2,881 |
+| 总调用／已知用量调用 | 6,468／6,468 | 6,577／6,577 |
+| 生成input／output tokens | 14,332,277／636,638 | 58,128,858／698,892 |
+| 生成总tokens | 14,968,915 | 58,827,750 |
+| 离线判分总tokens | 2,807,446 | 2,925,671 |
+| 全部input／output tokens | 16,870,265／906,096 | 60,774,458／978,963 |
+| 全部tokens | 17,776,361 | 61,753,421 |
+| CLI整进程时间 | 2:52:48 | 3:10:40 |
+| 峰值RSS | 671,288 KiB，约655.55 MiB | 525,444 KiB，约513.13 MiB |
+| 生成调用均值／中位，ms | 1107.868／1076.925 | 1250.932／1182.516 |
+| 判分调用均值／中位，ms | 2260.765／2155.132 | 2364.167／2227.914 |
+| 取材均值，ms | 0.385880 | 0.001807 |
+
+全标签全部tokens约Top-10的3.4739倍，仅生成约3.9300倍。离线judge属于评测成本，不默认是上线回答链路的一部分；token比值不是金额比值，缓存命中和不同模型计价会影响金额。两组总13,045次调用、79,529,782已知tokens，均无技术失败；不能把“无技术失败”称为答案均正确。并行运行共享机器与API服务，表内延迟不代表各组独占资源的性能，也没有串行对照证明并行加速倍数；full_label的取材是内存查表，不是微秒级完整检索。
+
+**只读核验与原始产物。** 报告`results/fdarxbench_label_qa_comparison_dev_01_validation.json`保留独立计算、逐题变化题号、位置分组、模型／fingerprint、全部五类原始文件SHA。两组原件／划分／源码／配置与准备及快照一致，3,696题ID和顺序相同；全部输入正文与locator逐字回查原chunks，跨来源命中0，全标签所有非空段均完整且顺序一致。Top-10中2,932题与原位置检索运行的ID和分数完全相同。实际引用ID均属于提供的段落，但未声称医学主张蕴含已通过。
+
+判分路由、原始工具参数、返回包用量及提供方token_usage逐项一致；独立正确性／拒答公式与现有评分器复算一致，临时目录复用保存器得到完整摘要、各阶段成本和延迟均与原摘要一致，终端摘要同样一致。两组退出0、saved_count=3696、run内输出SHA匹配，原五份产物未回写；助手新增真实API／模型／索引／搜索均0。
+
+| 原始文件 | SHA-256 |
+| --- | --- |
+| Top-10 results.jsonl | `eda5599c6eee226fc0e863108c4b52ac74adf15c3d722cb43ca31b867c506444` |
+| Top-10 summary.json | `90799aaf3f366650802f184d83e51fde4f1ab782a7d6bd581dfc3d77c5d0b4a3` |
+| full_label results.jsonl | `9d7a1808646d9b6e63dc721c643bf1cf6313716b647d33d1e70c4de48b4a92c4` |
+| full_label summary.json | `c6a3bd691edd893bffc3828561b7c67291ec501e06fa9c7d5439b545f820757d` |
+
+**可复现入口。** 完成前述固定归档准备并在项目环境配置DeepSeek凭据后，两组都使用原入口；以下以新的明确名称运行，已有同名输出时由保存器拒绝覆盖。模型调用只由用户执行，进度和逐题结果由原入口保存。精确并行启动、输出管道与资源采集命令保存在本轮本地source_snapshot；下面是两个条件的功能复现命令，不自动覆盖旧结果。
+
+```bash
+for clinical_context in retrieved full_label; do
+  bash scripts/project_env.sh python -u run_benchmark_eval.py \
+    --config configs --dataset-format fdarxbench \
+    --data-dir data/external/fdarxbench/raw/zenodo-22073747/source \
+    --split-manifest data/external/fdarxbench/prepared/label_split_v1.json \
+    --split dev --mode rag --context-mode "$clinical_context" \
+    --method bm25 --k 10 --model-name deepseek_flash \
+    --judge-model-name deepseek_v4_pro \
+    --run-name "fdarxbench_${clinical_context}_dev_reproduce" &
+done
+wait
+```
+
+**阶段结论和下一任务。** 已实现给定产品标签内的开放式问答、合法拒答、独立参考判分及可回查成本；没有实现自动产品身份解析或说明书任务的Agent补查，也不据LLM判分声明临床有效性。下一阶段优先在原检索／评估图中增量研究同一说明书内的缺章节定向补查、停止及成本对照，以当前Top-10为基线、全标签为材料对照；具体路由与新实验尚未实现，不用标准类别或参考位置触发补查，不默认保证超过现有结果，不提前读取留出成绩。三源与报告多模态仍是独立待验收目标。
+
+<a id="fdarxbench-open-qa-contract"></a>
+
+### 开放式标签问答与判分：整组接口及实现进度
+
+本阶段比较同一dev全部3696题的retrieved（Top10）与full_label（该标签全部非空原段落）。使用同一生成／判分函数、固定配置与标准答案，用户已完成四个核心函数，助手完成原入口与保存接线；非医疗固定响应检查通过，尚无真实生成或判分。核心四函数由用户写；助手负责已授权的格式／I/O／配置／保存，不新增根目录运行脚本、不扩写选择题函数。
+
+| 位置 | 接口／职责 | 当前状态 |
+| --- | --- | --- |
+| qa_core.LabelAnswer | answerable:bool、answer_text:str、cited_evidence_ids:list[str] | 已完成结构；False对应NOT_ANSWERABLE＋空引用，合法拒答仍ok |
+| qa_core.LabelGrade | grade:A/B/C、reason:str | 已完成结构；含义对应作者正确／错误或重要缺项／未实质作答，不是输入选项 |
+| qa_core.answer_label_question | (query, drug_name, hits, *, llm, context_mode="retrieved") | 材料投影、中文提示词及一次LabelAnswer调用已写；尚无真实QA成绩 |
+| qa_core.grade_label_answer | (query, reference_answer, predicted_answer, *, llm) | 中文参考判分及一次LabelGrade调用已写；尚无真实judge成绩 |
+| qa_core.iter_label_answers | (questions_df, gold_answers, *, llm, judge_llm, context_fn, context_mode="retrieved") | 取材、生成、条件判分、独立计时与yield已实现，固定响应流程检查通过 |
+| benchmark_eval.evaluate_label_answers | (questions_df, gold_answers, answer_records) | 正确性、技术失败、分类／宏平均准确率和拒答P/R/F1已实现并通过软件检查 |
+
+两个私有辅助只处理格式：_label_response_result(query, responses, *, payload_field, allowed_evidence_ids=None)接include_raw返回的raw／parsed／parsing_error，payload_field为answer或grade；保留usage、响应元信息及raw.model_dump(mode="json")，避免已观察到的工具参数丢失。引用ID只允许来自本次hits，True需正文和引用、False需NOT_ANSWERABLE和空引用；不修改模型原文、不判医学支持。_label_api_error_result(query, exc, *, payload_field)保留未知用量None，不把接口异常转成拒答，不新增重试。六项固定消息检查验证结构／诊断／成本与旧定义保持，不是医学或业务成绩。
+
+材料提供器context_fn(query, *, query_id)由入口整批预先绑定，retrieved内部使用既有来源索引和K10，full_label返回该set_id全部非空原段落，不按K截取。对生成函数只投影id／text等实际材料，不传参考答案、标准context或question_type。建议人类消息先放药品与材料、后放原问题，内容都使用模板变量，避免将证据花括号当模板；上下文JSON可用ensure_ascii=False，原英文问题／证据不翻译数值、单位或否定。
+
+answer_label_question一次使用LabelAnswer、grade_label_answer一次使用LabelGrade，沿用原LangChain的function_calling／include_raw=True。前者只依据给定材料，不用参数知识补用药事实，简短回答保留人群及条件，材料不足才False；后者只看问题、作者参考答案和预测answer_text，按作者标准容许同义改写、检查关键数值／单位／人群条件、重大缺失与无依据具体事实，不按字符串完全相等判分。A/B/C来自原归档grader_template.py；中文结构化接口、项目分组与所选judge均为适配条件，不能把新分数直接冒称原论文同条件复现。
+
+每题顺序：先用query和query_id取hits，记录context_latency_ms；调用生成，记录qa_latency_ms；成功后才检查原question_type与answerable决定是否判分。生成error、有效False、gold refusal三类不调用judge，grading_result／grading_latency_ms为None；其余有效True调用一次judge，传原query／gold[qid]["answer"]／result["answer"]["answer_text"]。仅捕获APIError并记录未知成本，其他编程／数据错误暴露。接口或解析失败不是拒答；调用失败仍有grader结果包，不用None伪装未调用。
+
+每条record固定query_id／task／set_id／drug_name／context_mode／hits／context_latency_ms／qa_latency_ms／grading_latency_ms／result／grading_result。result的payload为answer，grading_result的payload为grade，因此判分字母在grading_result["grade"]["grade"]。每题计时和局部变量重新初始化，原材料和标准答案不修改。全标签材料的取用时间单独叫context_latency_ms，不误称索引检索；不要添加重复同义计时键。
+
+离线正确性：任一必需模型调用技术失败计0；有效False在gold refusal时计1，在事实／跨章节时计0；有效True在gold refusal时计0；有效True且gold非refusal时仅有效grade A计1，B/C计0。应判分却缺少grading_result是流水线缺项，不能悄悄当模型答错。全部3696题保留，per_question_type分别报告factual2224／multihop708／refusal764的题数与准确率，另报整体accuracy、macro_accuracy和技术失败数。macro_accuracy对本批实际存在的question_type分组准确率取平均；完整dev恰有三组，不按全部为fdarxbench的task列分组。拒答positive定义为有效answerable is False，None不是False；precision=正确拒答数/全部预测拒答数，recall=正确拒答数/全部gold refusal数，F1用二者调和平均，零分母统一0。这样总是拒答会因事实题失败和拒答precision下降受到惩罚。这里的自动判分不等于临床或医生复核，位置重合也不直接叫医学支持率。
+
+生成沿用deepseek_flash，judge用现有deepseek_v4_pro，两组共用同样profile及中文指令，不在此对照同时换模型；max_tokens2048、temperature0、thinking disabled等保持现有配置。2026-12-02核对[DeepSeek官方模型页](https://api-docs.deepseek.com/quick_start/pricing/)两模型均支持工具调用及1M上下文；最终提示词写完后再检查实际渲染长度，不将字符数当精确tokens。作者示例full_label默认16000字符截断不能直接当本项目全标签输入；若确有长度问题，先明确处理而不静默截断。现有API别名及真实响应元数据继续记录，不声称远程底层权重永久固定。
+
+现已在原run_benchmark_eval.main_qa接上下文提供器、judge配置和save_qa_results实际判分调用成本。共享load_fdarxbench_split服务原检索与原生QA，统一原件SHA校验、清单顺序及产品范围，不复制两套读取逻辑。CLI保留--config／--model-name／可选稳定run_name，新增--context-mode retrieved或full_label及--judge-model-name；原生QA仍显式--dataset-format fdarxbench、--data-dir、--split-manifest、--mode rag。本组retrieved明确--k10，full_label不按K截取、不开索引；没有新增根目录脚本。标签QA的generation.by_stage仅answer／grading，另报grading_call_count；未判分不产生未知成本，已知失败照计，不重复计算终态或原响应副本。latency分别context_latency_ms／qa_latency_ms／grading_latency_ms；原PubMedQA字段、计数与固定样例摘要保持。
+
+核心软件报告results/fdarxbench_label_qa_core_validation_01.json、完整接线报告results/fdarxbench_label_qa_integration_validation_02.json：11道非医疗固定响应覆盖判分A/B/C、合法及错误拒答、生成／判分的解析失败与API失败、完整分母、按题号关联、实际类别宏平均、零分母、输入不变及程序异常传播。混合样例16次固定调用、13已知／3未知、示例tokens130仅检验记账；不得当公开QA成绩或真实成本。实际CLI配固定客户端、材料范围／全量顺序、默认命名及调用前防覆盖均通过；检查没有真实模型构造、API、索引构建／搜索或.env读取。
+
+准备记录results/fdarxbench_label_qa_comparison_dev_01_preparation.json仍为prepared_not_executed。用户在终端运行`bash results/fdarxbench_label_qa_comparison_dev_01_source_snapshot/user_terminal_command.sh`，依次执行fdarxbench_bm25_retrieved_dev_3696_01与fdarxbench_full_label_dev_3696_01，各3696题及实际需要的判分；生成flash、judge v4pro固定，启动前保护两组十份输出、每组前验源码／配置／原件／划分SHA，保存进度、日志和time -v。已只读核对完整dev数量及全标签消息渲染，最长161660字符／162966 UTF-8字节，最大173非空段，schema另577字节；不把字符／字节数说成精确token数或真实API预检成功，不静默截断。真实两组完整dev及判分均等待用户执行；没有三题／八题教学API、没有提前使用留出或MIRAGE最终答案，也没有本阶段零碎提交。
+
+2026-12-02调度更新：旧retrieved运行保存462题后以BrokenPipeError退出，尚无完整QA成绩；用户明确授权覆盖此前中断输出，并要求两组各一个进程同时运行。上述同一命令现采用并行启动，组内逐题逻辑、Python源码与所有模型／评测参数保持。启动器在校验源码／配置／原件／划分／自身SHA、持有独占锁且无残留进程后，只清理两个明确前缀下的未完成输出；已有摘要或completed状态仍保护。两组终端进度加材料模式前缀，日志与资源独立，失败状态分别回收，中断时停止本启动器持有的工作进程组。四项临时sleep／printf进程检查覆盖并行重叠、单组失败另一组完成、重复启动和终止回收，没有真实API或索引。原preparation.json的parallel_execution保存并行准备状态、命令SHA、授权范围及旧记录指纹／已保存响应成本摘要，实际旧输出尚未删除、本次重跑尚未启动；旧在途未保存用量不编造。后续延迟与资源统计注明两组共享机器和API服务，不当作独占资源的单组性能。上段串行命令说明作为此前准备历史，当前以本段并行调度为准。
+
 ### 用药：先接入FDARxBench的指定说明书问答
 
 [作者仓库固定benchmark版本说明](https://github.com/xiongbetty/FDARxBench/tree/benchmark)声明700份FDA处方药说明书、17,223题，含factual 9,888、multihop 3,400、refusal 3,935；提供labels.jsonl、qa.jsonl及段落索引。当前是发布者数量，待下载后统计确认，不写成已构建的项目语料。[论文v2](https://arxiv.org/html/2603.19539v2)说明资料来自FDALabel，题目经专家指导的LLM生成与过滤；3位FDA审评人员对50个生成问题进行校准标注。这是公开研究benchmark，不是FDA官方认证测试，也不是17,223题全部经专家逐题审核。

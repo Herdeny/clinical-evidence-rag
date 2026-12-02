@@ -10,8 +10,8 @@ import pandas as pd
 from functools import partial
 from langchain_deepseek import ChatDeepSeek  # 创建整批共用的客户端。
 
-from benchmark_data import load_beir_dataset, load_mirage_dataset, load_fdarxbench_dataset  # 原生说明书数据沿用同一读取模块。
-from benchmark_eval import evaluate_beir_retrieval, evaluate_query_rewrite_retrieval, evaluate_multiple_choice
+from benchmark_data import load_beir_dataset, load_mirage_dataset, load_fdarxbench_split  # 原生检索与问答共用固定划分读取。
+from benchmark_eval import evaluate_beir_retrieval, evaluate_query_rewrite_retrieval, evaluate_multiple_choice, evaluate_label_answers  # 按题型选择已有评分函数。
 from embedding_index import prepare_document_embeddings
 from embedding_adapter import build_embedding_model
 from evidence_review import iter_answer_reviews, iter_answer_revisions, build_evidence_retrieval_graph  # 复用原审查、修订及证据检索图。
@@ -19,7 +19,7 @@ from retrieval_results_io import save_beir_results, save_qa_results, save_answer
 from retrieve_bm25 import build_bm25, retrieve_bm25, load_lucene_bm25, retrieve_lucene_bm25, build_bm25_by_source, retrieve_bm25_by_source  # 复用已完成的来源内索引与检索。
 from retrieve_core import retrieve
 from retrieve_rrf import retrieve_rrf
-from qa_core import iter_question_answers  # 逐题产生回答记录。
+from qa_core import iter_question_answers, iter_label_answers  # 选择题与说明书开放式问答使用各自的生成接口。
 
 def check_output_paths(result_dir, run_names):  # 在读取数据或加载模型前，检查本轮全部输出前缀。
     for run_name in run_names:  # 同时支持单组输出和原问题／改写问题两组输出。
@@ -149,23 +149,13 @@ def main(method, config_dir, data_dir, split, cache_dir, run_name, *, embedding_
         root = Path(__file__).resolve().parent  # 输出仍使用项目结果目录。
         run_name = run_name if run_name else f"fdarxbench_bm25_scoped_{split}"  # 显式名称优先，不生成时间戳或虚假的Embedding名称。
         check_output_paths(root / "results", (run_name,))  # 在读原件、建索引或创建结果前保护旧产物。
-        data_dir = Path(data_dir).resolve()  # data-dir指向作者source目录。
-        split_manifest = Path(split_manifest).resolve()  # 固定实际采用的项目划分。
+        print("读取固定说明书、问题和划分清单。", flush=True)  # 显示进入数据准备阶段。
+        labels, corpus_df, selected_questions, gold_answers, data_config = load_fdarxbench_split(data_dir, split_manifest, split=split)  # 检索与开放式问答共用原件校验。
+        data_dir = Path(data_config["data_dir"])  # 身份核对使用读取器返回的实际路径。
+        split_manifest = Path(data_config["split_manifest_path"])  # 保持原保存器的输入文件记录。
         labels_path = data_dir / "data/labels/labels.jsonl"  # 使用作者标签原文件。
         qa_path = data_dir / "data/qa/qa.jsonl"  # 题目及标准标注独立读取。
-        split_bytes = split_manifest.read_bytes()  # 划分内容只读取一次，身份和选题共用。
-        split_data = json.loads(split_bytes)  # 不在评测时重新随机划分。
-        for name, path in (("data/labels/labels.jsonl", labels_path), ("data/qa/qa.jsonl", qa_path)):  # 核对划分所绑定的两份原件。
-            if hashlib.sha256(path.read_bytes()).hexdigest() != split_data["source_sha256"][name]: raise ValueError(f"source changed since split freezing: {name}")  # 版本变化须先重新核实协议。
-        print("读取固定说明书、问题和划分清单。", flush=True)  # 显示进入数据准备阶段。
-        labels, corpus_df, questions_df, gold_answers = load_fdarxbench_dataset(labels_path, qa_path)  # 保留既有原件语义和标准答案隔离。
-        selected = split_data["splits"][split]  # 未知划分保留明确KeyError。
-        selected_ids = selected["query_ids"]  # 题目顺序使用冻结清单。
-        if type(selected_ids) is not list: raise TypeError("split query_ids must be a list")  # 不通过集合转换掩盖原始重复。
-        if not selected_ids or len(selected_ids) != len(set(selected_ids)): raise ValueError("split query_ids must be nonempty and unique")  # 固定分母不能含空集或重复。
-        if not set(selected_ids) <= set(questions_df["id"]): raise ValueError("split contains unknown query IDs")  # 不静默丢弃缺失题目。
-        selected_questions = questions_df.set_index("id").loc[selected_ids].reset_index()  # 严格按冻结顺序选题。
-        if set(selected_questions["set_id"]) != set(selected["set_ids"]): raise ValueError("split label membership differs from its query IDs")  # 产品范围须与清单一致。
+        selected_ids = selected_questions["id"].tolist()  # 共用读取器已经核对集合、产品范围及顺序。
         qrels = {query_id: {evidence_id: 1 for evidence_id in gold_answers[query_id]["author_context_ids"]} for query_id in selected_ids if gold_answers[query_id]["author_context_ids"]}  # 仅把作者位置转换成现有评分器的输入格式。
         queries_df = selected_questions[selected_questions["id"].isin(qrels)].copy()  # 无正例位置的拒答题不进入Recall分母。
         if queries_df.empty: raise ValueError("selected split has no author context positions")  # 不把空评分集合输出为成功运行。
@@ -180,9 +170,9 @@ def main(method, config_dir, data_dir, split, cache_dir, run_name, *, embedding_
             "query_template": "{query}", "query_subset_ids": queries_df["id"].tolist(),  # 题号不作为检索文本，选项与gold不传入回调。
             "bm25": {"model_name": "rank_bm25.BM25Okapi", "device": "cpu", "query_prefix": "", **bm25_params},  # 参数与构建索引共用。
             "retrieval_scope": "question.set_id only; independent BM25 statistics per source",  # 不在全药品库检索后再删掉其他来源。
-            "label_count": len(labels), "question_label_count": len(selected["set_ids"]),  # 分开记录语料来源与所选划分来源。
-            "split_manifest_path": str(split_manifest), "split_manifest_sha256": hashlib.sha256(split_bytes).hexdigest(),  # 保存明确的自划版本。
-            "split_protocol": split_data["protocol"],  # 不能称为作者官方划分。
+            "label_count": len(labels), "question_label_count": data_config["question_label_count"],  # 分开记录语料来源与所选划分来源。
+            "split_manifest_path": str(split_manifest), "split_manifest_sha256": data_config["split_manifest_sha256"],  # 保存明确的自划版本。
+            "split_protocol": data_config["split_protocol"],  # 不能称为作者官方划分。
             "evaluation_scope": {"target": "author_context_positions_not_medical_support", "split_query_count": len(selected_ids), "evaluated_query_count": len(queries_df), "excluded_no_positive_context_count": len(selected_ids) - len(queries_df), "excluded_query_ids": [query_id for query_id in selected_ids if query_id not in qrels]},  # 保留拒答题身份，后续QA仍覆盖完整划分。
             "source_sha256": {filename: hashlib.sha256((root / filename).read_bytes()).hexdigest() for filename in ("benchmark_data.py", "retrieve_bm25.py", "benchmark_eval.py", "run_benchmark_eval.py", "retrieval_results_io.py")},  # 绑定读取、核心、评分和落盘源码。
         }  # 真实结果与软件检查记录分开保存。
@@ -265,7 +255,65 @@ def main_qa(config_dir, benchmark_path,
             model_name, 
             mode, task=None, limit=None, run_name=None, retrieve_fn=None, retrieval_config=None, k=32,
             method="bm25", evidence_path=None, cache_dir=None, embedding_model="bge_small",
-            index_path=None, agentic_retrieval=False, max_retrieval_rounds=2, review_task="clinical_decision"):
+            index_path=None, agentic_retrieval=False, max_retrieval_rounds=2, review_task="clinical_decision",
+            dataset_format="beir", data_dir=None, split="dev", split_manifest=None, context_mode=None, judge_model_name="deepseek_v4_pro"):
+    if dataset_format not in ("beir", "fdarxbench"): raise ValueError("unknown dataset_format")  # 数据协议由调用方显式选择。
+    if dataset_format == "fdarxbench":  # 原生开放式问答不经过选择题读取或选项构造。
+        from tqdm import tqdm  # 逐题显示真实生成及条件判分的进度。
+        if benchmark_path is not None: raise ValueError("FDARxBench uses data_dir and split_manifest, not benchmark_path")  # 原生文件不冒充MIRAGE题库。
+        if data_dir is None or split_manifest is None: raise ValueError("FDARxBench requires data_dir and split_manifest")  # 两种条件必须使用同一固定划分。
+        if mode != "rag": raise ValueError("FDARxBench label QA requires rag mode")  # 本阶段只比较两种给定标签材料。
+        if context_mode not in ("retrieved", "full_label"): raise ValueError("FDARxBench label QA requires a context_mode")  # 不凭参数缺省猜测是否做问答。
+        if task not in (None, "fdarxbench"): raise ValueError("FDARxBench has no multiple-choice subtask")  # 标准factual等类别不用于筛选生成输入。
+        if method != "bm25": raise ValueError("FDARxBench currently supports source-scoped bm25")  # 不记录尚未实现的检索方法。
+        if retrieve_fn is not None or retrieval_config is not None or evidence_path is not None or index_path is not None: raise ValueError("FDARxBench uses its native label corpus and context provider")  # 防止混入其他语料或无范围回调。
+        if agentic_retrieval or review_task != "clinical_decision": raise ValueError("FDARxBench agentic retrieval is not implemented")  # 不复用研究选择题图的判断条件。
+        if context_mode == "retrieved":  # 全标签模式不使用检索条数。
+            if type(k) is not int: raise TypeError("k must be an integer")  # 不接受布尔值充当预算。
+            if k < 1: raise ValueError("k must be positive")  # 保持与现有检索接口一致。
+        if limit is not None:  # 限量仅用于显式调试，正式对照不传此参数。
+            if type(limit) is not int: raise TypeError("limit must be an integer")  # 类型错误与取值错误分开。
+            if limit < 1: raise ValueError("limit must be positive")  # 不输出空运行。
+        root = Path(__file__).resolve().parent  # 输出和环境位置沿用项目约定。
+        config_dir = Path(config_dir).resolve()  # 两个模型共用用户指定的配置目录。
+        context_name = "bm25_retrieved" if context_mode == "retrieved" else "full_label"  # 全标签条件不在名称中声称执行了BM25。
+        run_name = run_name if run_name else f"fdarxbench_{context_name}_{split}_{model_name}"  # 显式名称优先，默认不添加时间戳。
+        check_output_paths(root / "results", (run_name,))  # 在读数据、构建索引或创建客户端前检查输出。
+        print("读取固定说明书、问题和划分清单。", flush=True)  # 显示数据准备进度。
+        labels, corpus_df, questions_df, gold_answers, data_config = load_fdarxbench_split(data_dir, split_manifest, split=split)  # 共用原生读取与原件校验。
+        available_count = len(questions_df)  # 正式dev应为3696，包含全部拒答题。
+        if limit is not None: questions_df = questions_df.iloc[:limit].copy()  # 仅在显式指定时截取题目，不截取材料。
+        gold_answers = {query_id: gold_answers[query_id] for query_id in questions_df["id"]}  # 与评分题目保持一致，不传给上下文提供器。
+        source_by_query = questions_df.set_index("id")["set_id"].to_dict()  # 产品范围只来自题目公开身份。
+        bm25_params = {"k1": 1.5, "b": 0.75, "epsilon": 0.25}  # 沿用已完成的来源内检索条件。
+        if context_mode == "retrieved":  # 每个来源使用自己的BM25统计。
+            print(f"构建{len(labels)}份来源内BM25索引，共{len(corpus_df)}段；每题取Top-{k}。", flush=True)  # 建索引时间不计入逐题取材。
+            indexes = build_bm25_by_source(corpus_df, **bm25_params)  # 复用已完成的检索构建函数。
+            def context_fn(query, *, query_id):  # 为生成器绑定题目公开的标签范围。
+                return retrieve_bm25_by_source(query, k, source_id=source_by_query[query_id], indexes=indexes)  # 不用作者context或gold选段落。
+        else:  # 全标签条件仅准备原段落映射，不构建或搜索索引。
+            contexts = {source_id: group.to_dict(orient="records") for source_id, group in corpus_df.groupby("source_id", sort=False)}  # 保留全部非空原段落及顺序／定位。
+            def context_fn(query, *, query_id):  # 两组共用同一回调接口，query仍由生成器原样传入。
+                return contexts[source_by_query[query_id]]  # 不按K或字符数静默截断。
+        llm, llm_config = build_llm(config_dir, model_name, env_path=root / ".env")  # 每批只构造一个生成客户端。
+        judge_llm, judge_config = build_llm(config_dir, judge_model_name, env_path=root / ".env")  # 独立判分模型只供生成后评测。
+        config = {  # 固定数据、两种材料条件、生成与判分配置及实际源码身份。
+            **data_config, **llm_config, "dataset_name": "FDARxBench", "dataset_format": dataset_format, "qa_format": "label_open_ended",  # 原生开放式结果不按选择题解释。
+            "mode": mode, "context_mode": context_mode, "context_truncation": "none",  # 材料缺失与全标签缺答案分开解释。
+            "task": "fdarxbench", "limit": limit, "available_count": available_count, "selected_count": len(questions_df),  # 不按生成成功与否改分母。
+            "query_subset_ids": questions_df["id"].tolist(), "evidence_count": len(corpus_df),  # 保留实际顺序与完整候选规模。
+            "k": k if context_mode == "retrieved" else None, "retrieval_method": "bm25" if context_mode == "retrieved" else None,  # 全标签取用不伪装成检索。
+            "retrieval_scope": "question.set_id only; independent BM25 statistics per source" if context_mode == "retrieved" else "all nonempty author chunks of question.set_id in original order",  # 两组产品范围相同。
+            "bm25": {"model_name": "rank_bm25.BM25Okapi", "device": "cpu", "query_prefix": "", **bm25_params} if context_mode == "retrieved" else None,  # 全标签不记录虚假的索引参数。
+            "grading": {"model_name": judge_model_name, **judge_config, "rubric": "author A/B/C meanings with Chinese structured prompt", "call_scope": "successful answerable responses on non-refusal gold questions only"},  # 生成模型不接收参考答案或标准类别。
+            "evaluation_scope": "all selected questions; technical failures score zero; valid refusal is not a technical error; project split and prompts are not an exact paper-condition reproduction",  # 明确自动判分边界。
+            "source_sha256": {filename: hashlib.sha256((root / filename).read_bytes()).hexdigest() for filename in ("benchmark_data.py", "qa_core.py", "benchmark_eval.py", "run_benchmark_eval.py", "retrieval_results_io.py", "retrieve_bm25.py")},  # 绑定本轮实际运行模块。
+        }  # 不保存客户端、密钥或生成前参考答案。
+        records = iter_label_answers(questions_df, gold_answers, llm=llm, judge_llm=judge_llm, context_fn=context_fn, context_mode=context_mode)  # 调用用户完成的逐题生成及条件判分流程。
+        score_fn = partial(evaluate_label_answers, questions_df, gold_answers)  # 生成完成后按题号关联参考标注。
+        print(f"执行{split}全部选中的{len(questions_df)}道说明书问答，context_mode={context_mode}。", flush=True)  # 正式对照包含764道拒答题。
+        return save_qa_results(tqdm(records, total=len(questions_df), desc="说明书问答", unit="题"), score_fn=score_fn, config=config, run_name=run_name, result_dir=root / "results")  # 共用流式落盘和逐阶段调用成本。
+    if context_mode is not None or split_manifest is not None: raise ValueError("label context parameters require fdarxbench format")  # 原选择题入口保持自己的材料协议。
     from importlib.metadata import version  # 记录本次实际使用的图框架版本。
     if type(review_task) is not str: raise TypeError("review_task must be a string")  # 评估目标由调用方显式提供。
     if review_task not in ("clinical_decision", "research_qa"): raise ValueError("invalid review_task")  # 保留临床决策与研究问答两种准则。
@@ -575,7 +623,7 @@ if __name__ == "__main__":
     parser.add_argument("--cache", type=Path, default=root / "cache" / "embeddings") # 指定缓存文件路径
     parser.add_argument("--config", type=Path, default=root / "configs") # 指定配置文件路径
     parser.add_argument("--data-dir", type=Path, default=root / "data" / "external" / "nfcorpus" / "prepared" / "nfcorpus" ) # 指定数据文件路径
-    parser.add_argument("--dataset-format", choices=["beir", "fdarxbench"], default="beir", help="检索数据布局，默认保留原BEIR入口")  # 原生标签布局显式选择。
+    parser.add_argument("--dataset-format", choices=["beir", "fdarxbench"], default="beir", help="数据布局，默认保留原BEIR检索与MIRAGE问答入口")  # 原生标签布局显式选择。
     parser.add_argument("--split-manifest", type=Path, default=None, help="原生benchmark预先冻结的项目划分清单")  # 不在评测中重新分组。
     parser.add_argument("--embedding-model", choices=["bge_small", "qwen3_8b"], default="bge_small")
     parser.add_argument("--split", choices=["dev", "train", "test", "heldout"], default="dev") # heldout仅用于显式原生数据协议，BEIR读取仍检查原有划分。
@@ -587,6 +635,8 @@ if __name__ == "__main__":
     parser.add_argument("--review-results", type=Path, default=None, help="复用已保存的审查JSONL执行答案修订")  # 第二份输入存在时才进入新增修订分支。
     parser.add_argument("--no-revision-feedback", dest="use_feedback", action="store_false", default=True, help="在答案修订分支重新作答时不提供原答案和审查反馈")  # 不传时保持原行为，传入此标志才将开关设为False。
     parser.add_argument("--model-name", default="deepseek_flash") # 选择已有 LLM 配置
+    parser.add_argument("--judge-model-name", default="deepseek_v4_pro", help="说明书开放式问答的独立判分模型配置")  # 沿用既有模型配置文件。
+    parser.add_argument("--context-mode", choices=["retrieved", "full_label"], default=None, help="在FDARxBench中启用开放式问答，选择检索段落或全部非空说明书段落")  # 不传时保留原检索评测。
     parser.add_argument("--task", default=None) # 选择子任务，例如 pubmedqa, 默认读取全部任务
     parser.add_argument("--limit", type=int, default=None) # 可选题数上限，默认处理全部选中题目
     parser.add_argument("--mode", choices=["closed_book", "rag"], default="closed_book")
@@ -600,9 +650,11 @@ if __name__ == "__main__":
     
                             
     args = parser.parse_args()
-    if args.dataset_format != "beir" or args.split_manifest is not None:  # 原生数据参数只控制检索分支。
+    if args.context_mode is not None and args.dataset_format != "fdarxbench":  # 原选择题不使用原生说明书材料模式。
+        parser.error("--context-mode requires --dataset-format fdarxbench")  # 在读取数据或构造客户端前拒绝冲突。
+    if args.dataset_format != "beir" or args.split_manifest is not None:  # 原生检索及问答共用明确的数据和划分参数。
         if args.benchmark is not None or args.answer_results is not None:
-            parser.error("--dataset-format and --split-manifest are retrieval-only parameters")  # 避免把新布局误送旧选择题读取器。
+            parser.error("FDARxBench uses --data-dir and --split-manifest, without --benchmark or --answer-results")  # 避免把原生文件送入选择题读取器。
         if args.dataset_format == "beir" or args.split_manifest is None:
             parser.error("FDARxBench requires --dataset-format fdarxbench and --split-manifest")  # 两个参数共同明确原件与划分。
     if args.review_task == "research_qa" and not args.agentic_retrieval:
@@ -637,6 +689,16 @@ if __name__ == "__main__":
         summary = main_answer_review(config_dir, answer_results_path, model_name=model_name, task=task, limit=limit, run_name=run_name, reviews_path=args.review_results, benchmark_path=benchmark, use_feedback=args.use_feedback)  # 沿用原入口并转交命令行布尔值。
         summary_keys = ("original_metrics", "metrics", "comparison", "revision", "generation", "latency") if args.review_results is not None else ("review", "generation", "latency")  # 修订显示前后评分，原审查显示字段保持。
         print(json.dumps({key: summary[key] for key in summary_keys}, ensure_ascii=False, indent=2))  # 逐题原始内容仍由保存函数写入JSONL。
+    elif args.context_mode is not None:  # 在同一QA入口启用原生标签问答，不新增运行脚本。
+        if rewrite_results_path is not None: parser.error("FDARxBench label QA does not use --rewrite-results")  # 当前对照只改变材料提供方式。
+        summary = main_qa(  # 复用已有客户端构造、输出保护和流式保存。
+            config_dir, None, model_name=model_name, mode=mode, task=task, limit=limit, run_name=run_name,  # 不伪造选择题benchmark路径。
+            method=method, evidence_path=args.evidences, index_path=index_path, k=args.k,  # 原生分支会检查其他语料入口冲突。
+            agentic_retrieval=args.agentic_retrieval, review_task=args.review_task,  # 不把旧证据图静默套入标签任务。
+            dataset_format=args.dataset_format, data_dir=data_dir, split=split, split_manifest=args.split_manifest,  # 绑定固定作者原件与项目划分。
+            context_mode=args.context_mode, judge_model_name=args.judge_model_name,  # 两组分别记录材料方式与独立判分模型。
+        )  # 实际调用仅在保存器消费生成器时发生。
+        print(json.dumps({key: summary[key] for key in ("metrics", "generation", "latency")}, ensure_ascii=False, indent=2))  # 逐题原始结果仍保存在JSONL。
     elif benchmark:
         summary = main_qa(  # 调用已经完成的QA入口。
                     config_dir,  # 公开配置目录，已经由argparse转换为Path。
