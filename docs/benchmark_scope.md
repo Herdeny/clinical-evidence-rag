@@ -694,6 +694,63 @@ answer_label_question一次使用LabelAnswer、grade_label_answer一次使用Lab
 
 <a id="medrepbench-llm-field-grading"></a>
 
+<a id="medrepbench-ocr-contrast-plan"></a>
+
+### 报告OCR对照：候选核查、第一后端与完整任务合同
+
+上一报告阶段集中提交5a23536并同步origin/main后，本阶段在report_extraction.py及原入口增量接OCR。对照为同818报告（686可读、132来源不可读）图片直读与OCR→同Flash五字段→同Pro judge及unmatched_all_false_v1；保持作者精确协议单列，不用标准字段代替报告原文。MedRepBench论文已包含OCR+LLM，自己的贡献应是来源身份、字段与原图位置、错误隔离、可重用缓存及一致评测，不把该组合包装成新算法。
+
+| 候选 | 官方已核实能力／条件 | 当前选择与尚未证实项 |
+| --- | --- | --- |
+| [DeepSeek OCR](https://api-docs.deepseek.com/guides/ocr/) | 专用上传接口，页码／原文／0–1000规范化框，API服务按页计费；没有可固定的OCR底座权重版本字段 | 本轮第一OCR后端，先验证真实输出再做同图字段评价；尚无真实调用或医学报告成绩，不宣称优于本地候选 |
+| [PaddleOCR-VL-1.6](https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.6)及[版本教程](https://github.com/PaddlePaddle/PaddleOCR/blob/v3.7.0/docs/version3.x/pipeline_usage/PaddleOCR-VL.en.md) | 版面／表格／文字块及bbox；代码与该权重声明Apache-2.0。直接transformers示例要求>=5、仅元素识别，不等价完整页解析 | 本地候选保留，未安装／下载。OmniDocBench作者成绩不直接转成MedRepBench结论；当前all-in-rag的Transformers4.57.6不能无说明升级 |
+| [PP-OCRv6_medium检测](https://huggingface.co/PaddlePaddle/PP-OCRv6_medium_det)及[识别](https://huggingface.co/PaddlePaddle/PP-OCRv6_medium_rec) | 文字检测／识别权重Apache-2.0，可给文字位置 | 保留，单纯识字框并不自动恢复检验表格同行关系 |
+| [MinerU](https://github.com/opendatalab/MinerU) | 成熟整文档解析；[当前许可](https://github.com/opendatalab/MinerU/blob/master/LICENSE.md)为Apache基础加附加条款，并非纯Apache | 作为同类参照，本单元不再增加一套整文档解析依赖 |
+
+2026-12-03的Paddle最新教程已提1.8，但本次模型卡获取失败，未完整核实其权重／依赖，未选择或宣称最新版已实测。助手会话nvidia-smi失败不能证明用户GPU不可用，也不作为改选CPU的依据。本阶段没有安装包、下载模型或真实OCR调用。
+
+**第一单元。** 用户写recognize_report_image(image_path,*,client,api_key,config,expected_sha256=None)，原文件已准备image_bytes、image_info和timeout，以及配置与参数检查。只执行一次client.post到config.endpoint，Authorization使用给定key，data仅purpose，files仅file=(文件名,原字节,真实MIME)，timeout传已构造对象；raise_for_status、json后交_ocr_response_result。接口只收file和purpose，不传聊天的model或max_tokens，不自行构造multipart boundary。HTTPX Client可在线程间共享，后续批量统一创建并显式无自动重试；函数不加载凭据或改全局客户端。
+
+configs/ocr_profiles.json记录backend=deepseek_ocr、端点/v1/tools/ocr、purpose=rich_layout_recognition、connect10/read180/write30/pool10及schema核验日。四个超时是[HTTPX分阶段等待限制](https://www.python-httpx.org/advanced/timeouts/)，不冒称总请求期限。OCR服务页码从0开始、原文可能含坐标标记；HTTP200也可能是error对象，length表示页文字不完整，均保留raw并标失败。返回usage只作参考，按[当前官方页价](https://api-docs.deepseek.com/quick_start/pricing/)686单页OCR自身约USD0.15435，后续Flash／Pro另计；无实际费用。API未暴露权重版本，必须冻结实际OCR输出及请求配置，不假装固定了服务模型参数。
+
+**全包后续接口。** 请求函数完成并软件核对后，用户执行一次真实输出协议预检并缓存，不作为质量成绩；之后parse_ocr_regions按实际文本标记保留页码、原文范围、规范化坐标及原图像素坐标，不能仅按文档示例猜tag语义。extract_report_items_from_text复用ReportExtraction与原响应整理，仅接OCR文字，不接gold；原iter_report_extractions／main_report_extraction／保存器增量支持OCR缓存及费用／延迟，不增根runner。缓存基于图SHA和后端／purpose配置，后续位置溯源复用raw，不重新OCR。最后字段定位须处理重复数值与关联歧义，不能全局字符串碰到同值就声称对应正确。
+
+**当前完成与未完成。** 用户已完成recognize_report_image单次请求，助手仅补上传真实MIME。results/medrepbench_ocr_request_validation_01.json使用真实HTTPX编码／本地MockTransport核对原图、purpose、超时、异常及不重试；没有真实OCR。预检命令results/medrepbench_deepseek_ocr_preflight_01_source_snapshot/user_terminal_command.sh已准备但未执行，按CSV顺序首份ready报告，只做一次OCR、不调Flash／Pro；成功原文缓存cache/ocr/deepseek_ocr/，同图后续定位及字段模型复用。缓存identity为ocr_raw_v1／image_sha256／backend／endpoint／purpose，不把公开超时变化误当识别内容变化。launcher离线检查在/tmp输出验证成功／失败／缓存零调用，真实实验结果尚不存在。共用图像读取及原响应整理保持；旧adapter_preparation_01记录的是请求尚占位时的历史。区域解析、文本抽取、批量OCR及字段定位尚未实现，没有PDF上传或OCR质量成绩。
+
+**最新实际接口预检（不是质量评测）。** 用户已执行medrepbench_deepseek_ocr_preflight_01：单请求／单页／401字符／finish_reason=stop，2.337831秒，OCR参考438＋206=644tokens；原图1157×1037、实际PNG、输入SHA及完整缓存与raw一致，进程退出0。验证见results/medrepbench_deepseek_ocr_preflight_01_validation.json。ref=table是区域类型，后面HTML是正文；本例仅一个[0,0,999,999]框，像素约[0,0,1155.843,1035.963]，近整图，不是逐行／字段坐标。原文span[0,401]、正文span[50,401]，不strip后沿用旧偏移。原准备回执是历史，不再次发相同命令。
+
+**以下为执行前准备；完整实测见后面的818报告结果。** 用户parse_ocr_regions及extract_report_items_from_text已完成并通过检查，原核心AST保持。原iter_report_extractions／main_report_extraction／save_report_extraction_results增量接OCR缓存、位置解析故障隔离及分阶段用量；CLI用--report-input ocr、--ocr-model-name deepseek_ocr、--ocr-cache cache/ocr，原--config／--model-name及可选稳定run-name保留。medrepbench_deepseek_flash_ocr_818_01准备完整818份，686可读／132不可读，Flash／Pro同原图基线、judge提示与unmatched_all_false_v1相同，并发4；初始1缓存，至多685新OCR＋686Flash＋686Pro。启动命令在同前缀_source_snapshot/user_terminal_command.sh，五份输出保护，preparation保存原数据／源码／配置／对照和初始缓存SHA。当前没有新字段性能成绩。
+
+**缓存和错误隔离已实现。** 原始OCR以图SHA＋backend／endpoint／purpose为key，成功响应完整写临时文件后独占发布，已有缓存从raw重验、坏缓存不覆盖或重复付费；写失败仍保留原响应并继续。区域解析失败／无标记不丢弃原文，空正文及OCR失败不触发后续模型。OCR的请求／页数／referenceusage与Flash／Pro token分开，初始缓存不重算。失败阶段分别记图准备、缓存读、请求、业务响应、空文字、抽取和判分，布局框不声明字段级精度。
+
+**软件核验及边界。** wiring_validation_01用真实818输入与固定响应在/tmp经原入口4并发、完整保存，检查685MockOCR＋1缓存／686抽取＋686判分／132跳过、缓存复用及故障隔离；原818离线派生记录新旧保存器摘要完全相同。cli_validation_01核对核心未改／CLI组合／并发上限。全部零真实API，不是医学准确率。官方同时OCR上限按核验配置15，本轮4，不是GPU batch；旧prepared_not_executed回执保留历史语义。
+
+**评价边界。** 固定公开原件CSV只有image/meta/items三列，没有全文转写或字段bbox gold，现阶段可评价五字段端到端结果，不能直接算CER、bbox准确率或把自身OCR当无错上界。抽查首／末可读原图发现一份结果被遮挡而gold非空，ENG-042记录可见性问题；保持官方数据与完整题目口径，不引入自拟医学答案或据此估计整个集合占比。研究明细在results/medrepbench_ocr_backend_research_02.json，模型性能须由后续用户运行实测，核心业务仍用户写、格式／配置／保存由助手处理。
+
+<a id="medrepbench-ocr-818-result"></a>
+
+### 完整818报告：图片直读与OCR原文对照实测
+
+2026-12-04已核对用户运行medrepbench_deepseek_flash_ocr_818_01：同818报告／686可读／132来源不可读，Flash与Pro公开配置、judge提示和unmatched_all_false_v1与既有图像参考保持，4并发，34:49.42／RSS571164KiB／退出0。对照参考为medrepbench_grading_revalidation_818_01（既有图片抽取＋更新judge提示＋零API格式重校验），不是原未应用同规则的早期判分轮。API底座权重未暴露，历史单轮对照不作稳定因果或临床正确性结论。
+
+| 指标与同一分母 | 图片直读参考 | OCR→Flash | 差值 |
+| --- | ---: | ---: | ---: |
+| LLM五字段平均召回，全部818／6109项目 | 66.5477% | 46.0141% | -20.5336个百分点 |
+| LLM五字段平均召回，可读686／5077项目 | 80.0748% | 55.3673% | -24.7075个百分点 |
+| 作者精确规则，可读686／5077项目 | 61.7175% | 42.6354% | -19.0821个百分点 |
+| 合法结构化抽取报告 | 686 | 581 | -105 |
+| 主LLM评分有效报告 | 677 | 578 | -99 |
+
+原作者evaluate_objective.py独立复算本轮全体／可读字段计数一致。主成绩保持完整分母，不能只保留OCR成功报告。共同主评分成功571份只作诊断：图片82.0773%／OCR69.1872%；共同抽取成功581份的作者规则为62.2420%／52.1842%。因此上游失败之外，在成功处理的同题子集也有差距。按每报告正确字段数，主LLM67改善／363下降／256持平（净-6272）；作者76／343／267（净-4844）。这些是单轮协议计数，不是医生复核结论或显著性检验。
+
+**错误发生在哪一步。** 77份原OCR页finish_reason=length、参考output_tokens均8192；27份stop却正文为空（参考output_tokens0），合计104份来源ready报告没有调用Flash。另1份Flash工具参数多余右花括号导致invalid_tool_calls中的JSONDecodeError Extra data；3份Pro失败为2份身份False但其他字段True、1份未匹配索引集合矛盾。34份判分格式规范化通过、58事件；保留3份不确定判断，不放宽原严格规则或重写原回答。既有来源不可读132保持跳过。
+
+**位置与原文。** 609完整响应（608新请求＋1原缓存，含27空正文）全部缓存SHA与raw一致；609次区域解析560ok／27unavailable／22error，22错误为16份非正宽高、6份标记不完整，仍进入文字抽取，不是104上游失败的原因。4919布局区域／字符span已回算，未报CER或字段／单元格框准确率。抽看b1637806968172887230.png，图顶端一条检验结果在OCR中反复输出直到截断；b1676281334655844313.png有多行可见表而OCR空返回。仅这两例可见性观察，不给全库重复率或修改医学gold。
+
+**成本解释。** 本轮685新OCR＋1缓存；582Flash、581Pro，1163个LLM响应ID唯一／用量全已知，2765103tokens＝Flash1108740＋Pro1656363，1159调用可用／4失败。OCR另有1240369参考tokens（输入353827、输出886542），缓存历史644不重复计；77截断贡献630784参考输出，即71.1511%。OCR参考tokens不用于计费，不能和聊天tokens直接相加为账单。较少Flash／Pro调用来自上游失败，不能当同覆盖优化。图片Flash1435953＋更新提示的Pro2006695=3442648只是一组历史阶段预算，非单次端到端计时；本轮实际总耗时单列，阶段均值不叠加。OCR接口参数仍只有file与purpose，调整聊天模型max_tokens不改变已保存的OCR截断。[官方响应及请求定义](https://api-docs.deepseek.com/api/ocr/)
+
+**实现与后续决定。** 当前保留图片直读默认，OCR缓存／区域／错误隔离作为可替换对照保留；结果仅针对本批数据与配置，不推广为所有OCR劣于视觉。原始五份产物不改，validation.json核对全部来源身份、686原图SHA、609缓存、582抽取／581判分raw重解析、summary及独立作者脚本，comparison.json保留逐报告分解；软件固定响应验证不是本轮医学实测。来源不足、框粒度、judge波动和CC BY-NC4.0范围保持，PDF报告、精确字段位置和下游循证连接尚未完成。
+
 <a id="medrepbench-offline-revalidation-result"></a>
 
 ### 原模型响应格式归一化与完整离线派生重校验：零新增调用

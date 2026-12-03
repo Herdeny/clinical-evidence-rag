@@ -1,0 +1,13 @@
+{
+  "deepseek_ocr": {
+    "backend": "deepseek_ocr",
+    "endpoint": "https://api.deepseek.com/v1/tools/ocr",
+    "purpose": "rich_layout_recognition",
+    "connect_timeout": 10,
+    "read_timeout": 180,
+    "write_timeout": 30,
+    "pool_timeout": 10,
+    "max_concurrency": 15,
+    "schema_checked_on": "2026-12-03"
+  }
+}

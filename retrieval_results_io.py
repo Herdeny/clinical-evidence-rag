@@ -207,13 +207,36 @@ def save_report_extraction_results(records, *, score_fn, config, run_name, resul
 
     def summarize(saved):
         eval_df, metrics = score_fn(saved)  # 标准字段只交给离线评分回调。
+        ocr_enabled = config.get("ocr", {}).get("enabled", False)  # OCR专用费用与聊天模型分别汇总。
         stage_results = {"extraction": [], "grading": []}
         image_errors = 0
         reused_count = 0  # 历史抽取记录只计复用数量，不计新模型调用。
         revalidated_results = []  # 离线重新解析的响应与新模型调用分开计数。
         normalization_results = []  # 在线整理及离线重校验共用规范化日志。
         measured = {"image_prepare_latency_ms": [], "extraction_latency_ms": [], "grading_latency_ms": [], "revalidation_latency_ms": []}
+        if ocr_enabled:
+            measured.update(ocr_latency_ms=[], ocr_cache_latency_ms=[], region_parse_latency_ms=[])  # 只对实际OCR路径添加阶段统计。
+        ocr_attempts = []  # 仅收集新请求，缓存历史响应不进入用量合计。
         for record in saved:
+            if ocr_enabled:
+                if record["report_input"] != "ocr":
+                    raise ValueError("OCR run contains a different report input mode")
+                for field in ("ocr_called", "ocr_cache_hit"):
+                    if type(record[field]) is not bool:
+                        raise TypeError(f"{field} must be a boolean")
+                if record["ocr_called"] and record["ocr_cache_hit"]:
+                    raise ValueError("OCR request and cache hit cannot both be counted")
+                if record["input_status"] == "source_image_unreadable":
+                    if record["ocr_called"] or record["ocr_cache_hit"] or record["ocr_result"] is not None:
+                        raise ValueError("unreadable source cannot contain OCR work")
+                if record["ocr_called"]:
+                    if record["ocr_latency_ms"] is None:
+                        raise ValueError("OCR request requires measured latency")
+                    ocr_attempts.append(record)  # HTTP失败也属于一次请求尝试。
+                elif record["ocr_latency_ms"] is not None:
+                    raise ValueError("uncalled OCR must have no request latency")
+                if record["ocr_cache_hit"] and (record["ocr_result"] is None or record["ocr_result"]["status"] != "ok"):
+                    raise ValueError("OCR cache hit requires a complete successful response")
             called = record["model_called"]
             if type(called) is not bool:
                 raise TypeError("model_called must be a boolean")
@@ -250,7 +273,8 @@ def save_report_extraction_results(records, *, score_fn, config, run_name, resul
                 if not skipped:
                     if result["status"] != "error":
                         raise ValueError("unattempted ready report must record an image preparation error")
-                    image_errors += 1
+                    if not ocr_enabled or record["failure_stage"] == "image_prepare":
+                        image_errors += 1  # OCR上游故障不伪记为原图解码错误。
             if skipped:
                 if record["image_prepare_latency_ms"] is not None:
                     raise ValueError("source-unavailable report must have no preparation latency")
@@ -347,6 +371,8 @@ def save_report_extraction_results(records, *, score_fn, config, run_name, resul
             "grading_latency_ms": "per post-extraction LLM grading invocation attempt; excludes extraction, image preparation and saving",
             "revalidation_latency_ms": "per local stored-response parsing, normalization and validation; excludes historical model calls and saving",
         }
+        if ocr_enabled:
+            scopes.update(image_prepare_latency_ms="per ready-image local read, SHA and decode verification; excludes cache, OCR service and base64 encoding", extraction_latency_ms="per OCR-text field extraction invocation, including message construction and parsing; excludes image checks, OCR and grading", ocr_latency_ms="per new single-request OCR function invocation, including its repeated input verification, upload and response parsing; no retries", ocr_cache_latency_ms="per ready-image cache lookup plus successful-response cache write; excludes OCR request and local image checks", region_parse_latency_ms="per local layout-region parsing attempt; excludes OCR service and field extraction")  # 各阶段范围不重复声称为端到端延迟。
         latency = {
             field: {"count": len(values), "mean": mean(values) if values else None, "median": median(values) if values else None, "scope": scopes[field]}
             for field, values in measured.items()
@@ -367,6 +393,28 @@ def save_report_extraction_results(records, *, score_fn, config, run_name, resul
             "applied_event_count": sum(len(item["proposed_changes"]) for item in normalization_results if item["applied"]),
             "rejected_candidate_report_count": sum(bool(item["proposed_changes"]) and not item["applied"] for item in normalization_results),
         }
+        if ocr_enabled:
+            results = [record["ocr_result"] for record in ocr_attempts if record["ocr_result"] is not None]  # HTTP异常可能没有JSON响应。
+            usages = [result["reported_usage"] for result in results if result.get("reported_usage") is not None]
+            summary["ocr"] = {
+                "report_count": len(saved),
+                "request_count": len(ocr_attempts),
+                "cache_hit_count": sum(record["ocr_cache_hit"] for record in saved),
+                "request_ok_count": sum(result["status"] == "ok" for result in results),
+                "request_error_count": len(ocr_attempts) - sum(result["status"] == "ok" for result in results),
+                "reported_page_count": sum(result["page_count"] or 0 for result in results),
+                "successful_response_page_count": sum(result["page_count"] for result in results if result["status"] == "ok"),
+                "reference_usage_known_count": len(usages),
+                "reference_usage_unknown_count": len(ocr_attempts) - len(usages),
+                "known_reference_token_totals": {field: sum(usage[field] for usage in usages) if usages or not ocr_attempts else None for field in token_fields},
+                "cache_write_error_count": sum(record["ocr_cache_error"] is not None for record in saved),
+                "ready_reports_without_extraction_call": sum(record["input_status"] == "ready" and not record["model_called"] for record in saved),
+                "failure_stages": dict(Counter(record["failure_stage"] for record in saved if record["failure_stage"] is not None)),
+                "region_status_counts": dict(Counter(record["region_status"] for record in saved if record["region_status"] is not None)),
+                "region_count": sum(len(record["regions"] or []) for record in saved),
+                "spatial_granularity": "layout_block; no field/cell localization accuracy claim",
+                "usage_scope": "Only new OCR request attempts; cached pages and reference tokens excluded. OCR reference tokens are not LLM billed tokens; returned page counts do not establish an account invoice.",
+            }  # 一次预检的历史费用不会再次进入完整实验合计。
         if config.get("revalidation", {}).get("enabled"):
             summary["revalidation"] = {  # 记录派生结果，不覆盖来源运行的失败数量。
                 "report_count": len(saved),

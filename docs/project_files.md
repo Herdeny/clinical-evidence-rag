@@ -1,5 +1,11 @@
 # 现在应该看哪些文件
 
+**当前：完整OCR对照已由用户运行并核验，阶段收尾。** medrepbench_deepseek_flash_ocr_818_01实际818／686可读／132源不可读，685新OCR＋1缓存、582Flash／581Pro，34:49.42、退出0。validation.json核原始产物／源码／配置／686原图／609缓存、原始响应与完整summary复算、作者脚本复算；comparison.json保存逐报告两协议及失败分解。助手新API0，未改核心／提示词／原分数，不重发旧命令；准备回执保留历史。
+
+**结论与范围。** 可读主LLM平均字段召回图片80.0748%→OCR55.3673%，作者精确61.7175%→42.6354%；共同成功子集也下降，保留图片直读默认。77份OCR原响应length且8192输出、27份stop却空正文，另1抽取JSON失败／3judge失败；22位置解析错误不阻断文字抽取，4919布局区域不当字段框准确率。609完整响应缓存包括27空正文，失败raw在原结果中保留。新LLM2765103tokens、OCR参考1240369分开计，少调用不作同覆盖效率收益。ENG-044记录OCR输出可用性，042／043保持。新增本地OCR后端、PDF报告及字段到证据链均未实现，不提前下载或运行。
+
+**阶段文件。** 用户parse_ocr_regions与extract_report_items_from_text保留，助手配套在原report_extraction／run_benchmark_eval／retrieval_results_io及configs/ocr_profiles.json；无根runner。默认image，可选--report-input ocr／--ocr-model-name／--ocr-cache，继续--config／--model-name与可选稳定run-name。完整阶段集中同步，排除Notebook删除、.vscode、改写草稿及无关空白。以下为原基线与派生历史。
+
 **当前完成：格式归一化及离线派生重校验。** 原report_extraction.py新增_normalize_report_grade、revalidate_report_grading、iter_report_revalidations，原响应整理记录规则unmatched_all_false_v1及候选事件；只对五False非空下标置null并加入unused，原完整校验保持，失败候选不应用。schema、提示词和用户模型调用／原迭代业务不变。原run_benchmark_eval增加--revalidate-results，原保存器记录grading_revalidated与零新增调用／用量，没有新根脚本。
 
 **实际结果已保存，无需再运行。** medrepbench_grading_revalidation_818_01完整818／686旧判分／132跳过，677有效、9失败、恢复35份／55事件。可读派生LLM字段平均召回80.0748%，原付费实测73.6656%和44失败保持；作者协议61.7175%不变。所有原raw／模型判断不变，不称模型提分。generation新增API／tokens均0，原usage保留在逐题溯源。16固定场景和完整串并发／入口／保存／CLI验证通过，见results/medrepbench_grading_normalization_validation_01.json及medrepbench_grading_revalidation_818_01_validation.json。

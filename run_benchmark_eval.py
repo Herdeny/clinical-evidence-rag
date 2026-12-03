@@ -1,12 +1,15 @@
 import argparse
 import json
 import hashlib
+import os  # OCR入口运行时读取已有服务凭据，不写入配置或结果。
+from contextlib import ExitStack  # 在流式保存结束后关闭整批共用的HTTP客户端。
 from pyexpat import model
 from urllib import parse
 
 from dotenv import load_dotenv  # 沿用项目环境加载方式。
 from pathlib import Path
 import pandas as pd
+import httpx  # OCR专用接口与聊天模型调用分别管理。
 from functools import partial
 from langchain_deepseek import ChatDeepSeek  # 创建整批共用的客户端。
 
@@ -20,7 +23,7 @@ from retrieve_bm25 import build_bm25, retrieve_bm25, load_lucene_bm25, retrieve_
 from retrieve_core import retrieve
 from retrieve_rrf import retrieve_rrf
 from qa_core import iter_question_answers, iter_label_answers  # 选择题与说明书开放式问答使用各自的生成接口。
-from report_extraction import iter_report_extractions, iter_report_revalidations, grade_report_extraction, _index_report_extractions, REPORT_GRADE_NORMALIZATION_POLICY  # 共用原响应合同、身份校验及规则版本。
+from report_extraction import iter_report_extractions, iter_report_revalidations, grade_report_extraction, _index_report_extractions, REPORT_GRADE_NORMALIZATION_POLICY, _cached_report_ocr, _ocr_cache_location  # 共用原响应、缓存及来源身份。
 
 def check_output_paths(result_dir, run_names):  # 在读取数据或加载模型前，检查本轮全部输出前缀。
     for run_name in run_names:  # 同时支持单组输出和原问题／改写问题两组输出。
@@ -635,7 +638,7 @@ def main_answer_review(config_dir, answers_path, *, model_name, task=None, limit
     )  # 返回review、generation和latency摘要。
 
 
-def main_report_extraction(config_dir, source_dir, *, model_name, limit=None, run_name=None, max_workers=1, judge_model_name="deepseek_v4_pro_report", extraction_path=None, revalidate_path=None):
+def main_report_extraction(config_dir, source_dir, *, model_name, limit=None, run_name=None, max_workers=1, judge_model_name="deepseek_v4_pro_report", extraction_path=None, revalidate_path=None, input_mode="image", ocr_model_name="deepseek_ocr", ocr_cache_dir=None):
     """执行报告抽取及LLM判分，并单列作者协议的精确规则对照。"""
     for name, value in (("config_dir", config_dir), ("source_dir", source_dir)):
         if not isinstance(value, (str, Path)):
@@ -654,6 +657,20 @@ def main_report_extraction(config_dir, source_dir, *, model_name, limit=None, ru
         raise TypeError("revalidate_path must be a string or Path")
     if revalidate_path is not None and extraction_path is not None:
         raise ValueError("choose either new grading or offline revalidation")
+    if not isinstance(input_mode, str):
+        raise TypeError("input_mode must be a string")
+    if input_mode not in ("image", "ocr"):
+        raise ValueError("input_mode must be image or ocr")
+    if not isinstance(ocr_model_name, str):
+        raise TypeError("ocr_model_name must be a string")
+    if not ocr_model_name.strip():
+        raise ValueError("ocr_model_name is empty")
+    if ocr_cache_dir is not None and not isinstance(ocr_cache_dir, (str, Path)):
+        raise TypeError("ocr_cache_dir must be a string or Path")
+    if (input_mode != "image" or ocr_cache_dir is not None) and (extraction_path is not None or revalidate_path is not None):
+        raise ValueError("OCR input cannot be combined with extraction reuse or offline revalidation")
+    if input_mode != "ocr" and (ocr_cache_dir is not None or ocr_model_name != "deepseek_ocr"):
+        raise ValueError("OCR configuration requires OCR input")
     if type(max_workers) is not int:
         raise TypeError("max_workers must be an integer")
     if max_workers < 1:
@@ -667,6 +684,8 @@ def main_report_extraction(config_dir, source_dir, *, model_name, limit=None, ru
     config_dir = Path(config_dir).resolve()
     source_dir = Path(source_dir).resolve()
     default_name = f"medrepbench_grading_{judge_model_name}" if extraction_path is not None else f"medrepbench_image_{model_name}"  # 两种实际工作使用各自的稳定默认名称。
+    if input_mode == "ocr":
+        default_name = f"medrepbench_ocr_{model_name}"  # 保持可选、稳定的默认名称。
     if revalidate_path is not None:
         default_name = "medrepbench_revalidation"  # 离线操作不借未加载模型命名。
     run_name = run_name if run_name is not None else default_name
@@ -708,6 +727,27 @@ def main_report_extraction(config_dir, source_dir, *, model_name, limit=None, ru
             selected_ids = set(reports_df["id"])  # 按当前报告集合取对应的历史预测。
             extraction_records = [record for record in extraction_records if record["report_id"] in selected_ids]
     selected_readable = int(reports_df["input_status"].eq("ready").sum())
+    ocr_config = {"enabled": False}  # 图片直读及离线重校验不创建OCR客户端。
+    ocr_profile = None
+    if input_mode == "ocr":
+        ocr_path = config_dir / "ocr_profiles.json"
+        ocr_bytes = ocr_path.read_bytes()  # 解析与来源摘要用同一份公开配置。
+        ocr_profile = json.loads(ocr_bytes)[ocr_model_name]
+        if ocr_profile["backend"] != "deepseek_ocr":
+            raise ValueError("unsupported OCR backend")
+        concurrency_limit = ocr_profile["max_concurrency"]  # 服务限制与配置核验日期一起保存。
+        if type(concurrency_limit) is not int:
+            raise TypeError("OCR max_concurrency must be an integer")
+        if concurrency_limit < 1 or max_workers > concurrency_limit:
+            raise ValueError("report workers exceed the configured OCR concurrency limit")
+        ocr_cache_dir = Path(ocr_cache_dir).resolve() if ocr_cache_dir is not None else root / "cache" / "ocr"
+        initial_cache = {}  # 记录运行开始前已存在的选中图缓存。
+        for report in reports_df.loc[reports_df["input_status"].eq("ready")].to_dict("records"):
+            _, _, path = _ocr_cache_location(report["image_sha256"], ocr_profile, ocr_cache_dir)
+            if path.is_file():
+                initial_cache[str(path)] = _sha256_file(path)
+        ocr_config = {"enabled": True, "model_name": ocr_model_name, "profile": ocr_profile, "config_path": str(ocr_path), "config_sha256": hashlib.sha256(ocr_bytes).hexdigest(), "cache_dir": str(ocr_cache_dir), "initial_cache_sha256": initial_cache, "cache_identity_policy": "ocr_raw_v1: image SHA, backend, endpoint and purpose", "request_policy": "one invocation per uncached ready image; no automatic retries", "usage_scope": "OCR reported tokens are reference-only and separate from extraction/grading tokens; page counts are not an account invoice", "region_policy": "preserve raw OCR text and layout-block positions; region parsing failure does not prevent text extraction"}
+        input_sha256[str(ocr_path)] = ocr_config["config_sha256"]
     llm = None  # 仅重判时不创建图片抽取客户端。
     llm_config = None  # 未加载的模型不记录成当前使用的配置。
     if extraction_records is None:
@@ -731,6 +771,8 @@ def main_report_extraction(config_dir, source_dir, *, model_name, limit=None, ru
         "max_workers": max_workers,
         "result_order": "input",
         "llm": llm_config,
+        "report_input": input_mode if extraction_records is None else "reused_extraction",  # 来源复用不声称新图像处理。
+        "ocr": ocr_config,
         "extraction_reuse": extraction_reuse,  # 原预测身份与本次新增模型成本分开。
         "grading": None if revalidate_path is not None else {"model_name": judge_model_name, **judge_config, "call_scope": "one grading invocation after each successful extraction, including empty predicted item lists"},
         "revalidation": {"enabled": revalidate_path is not None, "policy": REPORT_GRADE_NORMALIZATION_POLICY, "source_results_path": str(source_results_path) if revalidate_path is not None else None},  # 原响应身份由input_sha256固定。
@@ -747,20 +789,33 @@ def main_report_extraction(config_dir, source_dir, *, model_name, limit=None, ru
             for name in ("benchmark_data.py", "benchmark_eval.py", "report_extraction.py", "qa_core.py", "retrieval_results_io.py", "run_benchmark_eval.py")
         },
     }
+    if input_mode == "ocr":
+        config["image_input"] = {"client_transform": "none", "mime_source": "decoded file content", "encoding": "original bytes via multipart upload"}  # OCR未发送视觉detail参数。
     execution_mode = "复用抽取，仅执行判分" if extraction_records is not None else "图片抽取后判分"  # 终端明确本轮调用范围。
+    if input_mode == "ocr":
+        execution_mode = "OCR缓存或单次识别→完整原文抽取→LLM判分"
     if revalidate_path is not None:
         execution_mode = "离线重校验原判分响应，零模型调用"
     print(f"读取{len(reports_df)}份报告；可读{selected_readable}份；来源不可读{len(reports_df) - selected_readable}份；并发{max_workers}；{execution_mode}。", flush=True)
     score_fn = partial(evaluate_medrepbench_extraction, reports_df, gold_items, grading_method="llm")
     author_score_fn = partial(evaluate_medrepbench_extraction, reports_df, gold_items, grading_method="author")
-    if revalidate_path is not None:
-        records = iter_report_revalidations(reports_df, extraction_records, gold_items=gold_items, max_workers=max_workers)  # 同一保存器记录零新增模型用量。
-    else:
-        def grading_fn(report_id, predicted_items):
-            return grade_report_extraction(gold_items[report_id], predicted_items, llm=judge_llm)
+    with ExitStack() as clients:  # 消费完整个流式迭代器之后才关闭共用客户端。
+        ocr_fn = None
+        if input_mode == "ocr":
+            api_key = os.environ.get("DEEPSEEK_API_KEY")  # build_llm已沿用现有项目环境加载方式。
+            if not api_key or not api_key.strip():
+                raise ValueError("DEEPSEEK_API_KEY is not configured")
+            client = clients.enter_context(httpx.Client())  # 默认不自动重试，可由报告线程共用连接池。
+            ocr_fn = partial(_cached_report_ocr, client=client, api_key=api_key, config=ocr_profile, cache_dir=ocr_cache_dir, producer_run=run_name)
+        if revalidate_path is not None:
+            records = iter_report_revalidations(reports_df, extraction_records, gold_items=gold_items, max_workers=max_workers)  # 同一保存器记录零新增模型用量。
+        else:
+            def grading_fn(report_id, predicted_items):
+                return grade_report_extraction(gold_items[report_id], predicted_items, llm=judge_llm)
 
-        records = iter_report_extractions(reports_df, llm=llm, max_workers=max_workers, grading_fn=grading_fn, extraction_records=extraction_records)
-    return save_report_extraction_results(records, score_fn=score_fn, author_score_fn=author_score_fn, config=config, run_name=run_name, result_dir=root / "results")
+            records = iter_report_extractions(reports_df, llm=llm, max_workers=max_workers, grading_fn=grading_fn, extraction_records=extraction_records, input_mode=input_mode, ocr_fn=ocr_fn)
+        clients.callback(records.close)  # 保存中断时先回收任务，再关闭仍被工作线程使用的客户端。
+        return save_report_extraction_results(records, score_fn=score_fn, author_score_fn=author_score_fn, config=config, run_name=run_name, result_dir=root / "results")
 
 
 if __name__ == "__main__":
@@ -783,6 +838,9 @@ if __name__ == "__main__":
     parser.add_argument("--review-results", type=Path, default=None, help="复用已保存的审查JSONL执行答案修订")  # 第二份输入存在时才进入新增修订分支。
     parser.add_argument("--extraction-results", type=Path, default=None, help="MedRepBench复用历史抽取JSONL，仅执行新的字段判分")  # 原入口增量支持重判，不新增运行脚本。
     parser.add_argument("--revalidate-results", type=Path, default=None, help="MedRepBench离线重校验已保存判分响应，不调用模型")  # 与新判分明确区分。
+    parser.add_argument("--report-input", choices=["image", "ocr"], default="image", help="报告字段输入：图片直读，或OCR原文；默认图片直读")  # 增量选择输入路径。
+    parser.add_argument("--ocr-model-name", default="deepseek_ocr", help="OCR服务公开配置键，不代表可选择的底座权重版本")  # 沿用model-name命名风格。
+    parser.add_argument("--ocr-cache", type=Path, default=None, help="OCR原响应缓存目录，默认项目cache/ocr")  # 不复用embedding缓存参数。
     parser.add_argument("--no-revision-feedback", dest="use_feedback", action="store_false", default=True, help="在答案修订分支重新作答时不提供原答案和审查反馈")  # 不传时保持原行为，传入此标志才将开关设为False。
     parser.add_argument("--model-name", default="deepseek_flash") # 选择已有 LLM 配置
     parser.add_argument("--judge-model-name", default="deepseek_v4_pro", help="说明书问答或报告字段的独立判分模型配置")  # 沿用既有模型配置文件。
@@ -802,6 +860,12 @@ if __name__ == "__main__":
                             
     args = parser.parse_args()
     report_extraction = args.dataset_format == "medrepbench"
+    if not report_extraction and (args.report_input != "image" or args.ocr_cache is not None or args.ocr_model_name != "deepseek_ocr"):
+        parser.error("OCR parameters require --dataset-format medrepbench")
+    if args.report_input == "ocr" and (args.extraction_results is not None or args.revalidate_results is not None):
+        parser.error("--report-input ocr cannot be combined with saved extraction reuse")
+    if args.report_input != "ocr" and (args.ocr_cache is not None or args.ocr_model_name != "deepseek_ocr"):
+        parser.error("OCR configuration requires --report-input ocr")
     if args.extraction_results is not None and not report_extraction:
         parser.error("--extraction-results requires --dataset-format medrepbench")  # 其他任务不接受报告抽取结果。
     if args.revalidate_results is not None and not report_extraction:
@@ -857,10 +921,12 @@ if __name__ == "__main__":
     mode = args.mode
     
     if report_extraction:
-        summary = main_report_extraction(config_dir, data_dir, model_name=model_name, limit=limit, run_name=run_name, max_workers=args.workers, judge_model_name=args.judge_model_name, extraction_path=args.extraction_results, revalidate_path=args.revalidate_results)
+        summary = main_report_extraction(config_dir, data_dir, model_name=model_name, limit=limit, run_name=run_name, max_workers=args.workers, judge_model_name=args.judge_model_name, extraction_path=args.extraction_results, revalidate_path=args.revalidate_results, input_mode=args.report_input, ocr_model_name=args.ocr_model_name, ocr_cache_dir=args.ocr_cache)
         summary_keys = ["metrics", "author_protocol_metrics", "generation", "normalization", "input_processing", "latency"]  # 同时显示格式层处理，避免误解为模型提分。
         if args.revalidate_results is not None:
             summary_keys.append("revalidation")
+        if args.report_input == "ocr":
+            summary_keys.append("ocr")  # OCR页数／参考用量不混入聊天模型token。
         print(json.dumps({key: summary[key] for key in summary_keys}, ensure_ascii=False, indent=2))
     elif answer_results_path is not None:
         summary = main_answer_review(config_dir, answer_results_path, model_name=model_name, task=task, limit=limit, run_name=run_name, reviews_path=args.review_results, benchmark_path=benchmark, use_feedback=args.use_feedback)  # 沿用原入口并转交命令行布尔值。
