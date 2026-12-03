@@ -7,6 +7,10 @@ from math import isfinite
 from rerank_core import rerank
 from benchmark_data import apply_query_rewrites
 from sklearn.metrics import f1_score
+import re
+
+
+MEDREPBENCH_FIELDS = ("item_name", "item_value", "item_unit", "item_range", "is_abnormal")
 
 def evaluate_beir_retrieval(queries_df, qrels, retrieve_fn, ks=(10, 100), pass_query_id=False):
     if not ks or any(type(k) is not int or k <= 0 for k in ks) or len(ks) != len(set(ks)):
@@ -289,3 +293,284 @@ def evaluate_label_answers(questions_df, gold_answers, answer_records):  # 汇�
         },
     }
     return eval_df, summary  # 返回逐题评分表及汇总指标。
+
+
+def normalize_medrepbench_field(field, value):
+    """按MedRepBench作者规则生成比较值，不修改原始字段。"""
+    if not isinstance(field, str):
+        raise TypeError("field must be a string")
+    if field not in MEDREPBENCH_FIELDS:
+        raise ValueError(f"unknown MedRepBench field: {field}")
+    text = "" if value is None else str(value)  # 空值使用空串，其他输入沿用作者的字符串转换。
+    text = text.strip().lower()  # 去除首尾空白并统一大小写。
+    text = text.replace(" ", "")  # 按作者协议仅删除内部的ASCII空格。
+    text = text.replace("：", ":")  # 统一全角与半角冒号。
+    text = text.replace("－", "-").replace("—", "-").replace("–", "-")  # 统一三种横线字符。
+    text = text.replace("~", "-").replace("～", "-")  # 统一范围分隔符。
+    if field in ("item_value", "item_range"):  # 数字规则只作用于数值和参考范围。
+        text = re.sub(r"(?<=\d)\.0+(?=\D|$)", "", text)  # 保持作者的小数零替换规则。
+    return text  # 返回比较用字符串，保留原始标注和预测内容。
+
+
+def match_medrepbench_items(pred_items, ref_items):
+    """按规范化项目名贪心匹配，返回(ref_index, pred_index)列表。"""
+    if not isinstance(pred_items, list):
+        raise TypeError("pred_items must be a list")
+    if not isinstance(ref_items, list):
+        raise TypeError("ref_items must be a list")
+    used = set()
+    matches = list()
+    
+    for ref_index, ref_item in enumerate(ref_items):
+        normalize_medrepbench_field("item_name", ref_item["item_name"])  # 仅按名称匹配，其他字段用于后续比较。
+        for pred_index, pred_item in enumerate(pred_items):
+            if pred_index in used:
+                continue  # 已匹配的预测项不能重复使用。
+            if normalize_medrepbench_field("item_name", pred_item["item_name"]) == normalize_medrepbench_field("item_name", ref_item["item_name"]):
+                matches.append((ref_index, pred_index))  # 找到匹配项，记录索引对。
+                used.add(pred_index)  # 标记预测项已使用。
+                break  # 每个参考项只匹配一个预测项。 
+    return matches  # 返回匹配索引对列表，可能为空。
+    
+
+def evaluate_medrepbench_extraction(reports_df, gold_items, prediction_records, *, grading_method="author"):
+    """汇总MedRepBench逐报告字段计数及全体、可读子集召回率。"""
+    if not isinstance(grading_method, str):
+        raise TypeError("grading_method must be a string")
+    if grading_method not in ("author", "llm"):
+        raise ValueError("grading_method must be author or llm")
+    if not isinstance(reports_df, pd.DataFrame):
+        raise TypeError("reports_df must be a DataFrame")
+    if reports_df.empty:
+        raise ValueError("reports_df is empty")
+    for field in ("id", "image", "input_status"):
+        if field not in reports_df:
+            raise KeyError(field)
+    if not isinstance(gold_items, dict):
+        raise TypeError("gold_items must be a dictionary")
+
+    report_ids = reports_df["id"].tolist()
+    for report_id in report_ids:
+        if not isinstance(report_id, str):
+            raise TypeError("report ID must be a string")
+        if not report_id.strip():
+            raise ValueError("report ID is empty")
+    if len(report_ids) != len(set(report_ids)):
+        raise ValueError("duplicate report ID")
+    if set(report_ids) != set(gold_items):
+        raise ValueError("report IDs differ from gold IDs")
+
+    record_map = {}
+    for record in prediction_records:
+        if not isinstance(record, dict):
+            raise TypeError("prediction record must be a dictionary")
+        report_id = record["report_id"]
+        if not isinstance(report_id, str):
+            raise TypeError("prediction report ID must be a string")
+        if not report_id.strip():
+            raise ValueError("prediction report ID is empty")
+        if report_id in record_map:
+            raise ValueError(f"duplicate prediction report ID: {report_id}")
+        if not isinstance(record["result"], dict):
+            raise TypeError("prediction result must be a dictionary")
+        record_map[report_id] = record
+    if set(record_map) != set(report_ids):
+        raise ValueError("prediction IDs differ from report IDs")
+
+    for _, report in reports_df.iterrows():
+        report_id = report["id"]
+        input_status = report["input_status"]
+        result = record_map[report_id]["result"]
+        status = result["status"]
+        if not isinstance(input_status, str):
+            raise TypeError("input_status must be a string")
+        if not isinstance(status, str):
+            raise TypeError("extraction status must be a string")
+        if input_status not in ("ready", "source_image_unreadable"):
+            raise ValueError(f"unknown input status: {input_status}")
+        if status not in ("ok", "error", "skipped"):
+            raise ValueError(f"unknown extraction status: {status}")
+        if input_status == "source_image_unreadable" and status != "skipped":
+            raise ValueError(f"unreadable source must be skipped: {report_id}")
+        if input_status == "ready" and status == "skipped":
+            raise ValueError(f"ready source cannot be silently skipped: {report_id}")
+        if status != "ok" and result["items"] is not None:
+            raise ValueError(f"failed or skipped extraction must have items=None: {report_id}")
+
+        item_groups = [("gold", gold_items[report_id])]
+        if status == "ok":
+            item_groups.append(("prediction", result["items"]))
+        for group_name, items in item_groups:
+            if not isinstance(items, list):
+                raise TypeError(f"{group_name} items must be a list: {report_id}")
+            if group_name == "gold" and not items:
+                raise ValueError(f"objective report has no gold items: {report_id}")
+            for item in items:
+                if not isinstance(item, dict):
+                    raise TypeError(f"{group_name} item must be a dictionary: {report_id}")
+                for field in MEDREPBENCH_FIELDS:
+                    if not isinstance(item[field], str):
+                        raise TypeError(f"{group_name} {field} must be a string: {report_id}")
+        if grading_method == "llm":
+            grading_result = record_map[report_id]["grading_result"]
+            if status == "ok":
+                if not isinstance(grading_result, dict):
+                    raise TypeError("successful extraction requires a grading_result dictionary")
+                if grading_result["status"] not in ("ok", "error"):
+                    raise ValueError("invalid report grading status")
+                if grading_result["status"] == "ok":
+                    from report_extraction import _validate_report_grade
+                    _validate_report_grade(grading_result["grade"], reference_count=len(gold_items[report_id]), prediction_count=len(result["items"]))
+            elif grading_result is not None:
+                raise ValueError("unsuccessful extraction must not have a grading result")
+
+    eval_rows = []
+    for _, report in reports_df.iterrows():
+        report_id = report["id"]
+        ref_items = gold_items[report_id]
+        result = record_map[report_id]["result"]
+        pred_items = result["items"] if result["status"] == "ok" else []
+        scored_items = pred_items[:len(ref_items)] if grading_method == "author" else pred_items
+        grading_result = record_map[report_id]["grading_result"] if grading_method == "llm" else None
+        evaluation_status = result["status"]
+        if grading_method == "llm" and evaluation_status == "ok" and grading_result["status"] == "error":
+            evaluation_status = "error"  # 判分失败单列，原抽取状态仍保留。
+        matches = []
+        correct = {
+            "item_name": 0,
+            "item_value": 0,
+            "item_unit": 0,
+            "item_range": 0,
+            "is_abnormal": 0,
+        }
+        if grading_method == "author":
+            matches = match_medrepbench_items(scored_items, ref_items)
+            correct["item_name"] = len(matches)
+            for ref_index, pred_index in matches:
+                ref_item = ref_items[ref_index]
+                pred_item = scored_items[pred_index]
+                for field in ("item_value", "item_unit", "item_range", "is_abnormal"):
+                    if normalize_medrepbench_field(field, pred_item[field]) == normalize_medrepbench_field(field, ref_item[field]):
+                        correct[field] += 1
+        else:
+            if evaluation_status == "ok" and grading_result["status"] == "ok":
+                for item_grade in grading_result["grade"]["item_grades"]:
+                    if item_grade["prediction_index"] is not None:
+                        matches.append((item_grade["reference_index"], item_grade["prediction_index"]))
+                        for field in MEDREPBENCH_FIELDS:
+                            correct[field] += int(item_grade[f"{field}_correct"])
+        eval_rows.append(
+            {
+            "report_id": report_id,  # 报告身份。
+            "image": report["image"],  # 作者原始图片文件名。
+            "input_status": report["input_status"],  # 来源图片是否可读。
+            "status": evaluation_status,  # 当前评分协议的执行状态。
+            "extraction_status": result["status"],  # 保留原始抽取状态。
+            "grading_status": grading_result["status"] if grading_result is not None else None,
+            "gold_item_count": len(ref_items),  # 本报告每个字段的评分分母。
+            "prediction_item_count": len(pred_items),  # 截断前的预测项目数。
+            "scored_prediction_item_count": len(scored_items),  # 实际参与匹配的项目数。
+            "matched_indices": matches,  # 标准项目与预测项目的对应下标。
+            "item_name_correct": correct["item_name"],  # 名称匹配数。
+            "item_value_correct": correct["item_value"],  # 数值正确数。
+            "item_unit_correct": correct["item_unit"],  # 单位正确数。
+            "item_range_correct": correct["item_range"],  # 参考范围正确数。
+            "is_abnormal_correct": correct["is_abnormal"],  # 异常标记正确数。
+        }
+        )
+    eval_df = pd.DataFrame(eval_rows)
+    all_reports = eval_df["report_id"].nunique()
+    readable_reports = eval_df["input_status"].eq("ready")
+    
+    all_gold_item_count = eval_df["gold_item_count"].sum()
+    readable_gold_item_count = eval_df.loc[readable_reports, "gold_item_count"].sum()
+    
+    # 某字段正确数
+    all_item_name_correct = eval_df["item_name_correct"].sum()
+    readable_item_name_correct = eval_df.loc[readable_reports, "item_name_correct"].sum()
+    all_item_value_correct = eval_df["item_value_correct"].sum()
+    readable_item_value_correct = eval_df.loc[readable_reports, "item_value_correct"].sum()
+    all_item_unit_correct = eval_df["item_unit_correct"].sum()
+    readable_item_unit_correct = eval_df.loc[readable_reports, "item_unit_correct"].sum()
+    all_item_range_correct = eval_df["item_range_correct"].sum()
+    readable_item_range_correct = eval_df.loc[readable_reports, "item_range_correct"].sum()
+    all_is_abnormal_correct = eval_df["is_abnormal_correct"].sum()
+    readable_is_abnormal_correct = eval_df.loc[readable_reports, "is_abnormal_correct"].sum()
+    
+    # 某字段召回率
+    all_item_name_recall = all_item_name_correct / all_gold_item_count if all_gold_item_count > 0 else None
+    readable_item_name_recall = readable_item_name_correct / readable_gold_item_count if readable_gold_item_count > 0 else None
+    all_item_value_recall = all_item_value_correct / all_gold_item_count if all_gold_item_count > 0 else None
+    readable_item_value_recall = readable_item_value_correct / readable_gold_item_count if readable_gold_item_count > 0 else None
+    all_item_unit_recall = all_item_unit_correct / all_gold_item_count if all_gold_item_count > 0 else None
+    readable_item_unit_recall = readable_item_unit_correct / readable_gold_item_count if readable_gold_item_count > 0 else None
+    all_item_range_recall = all_item_range_correct / all_gold_item_count if all_gold_item_count > 0 else None
+    readable_item_range_recall = readable_item_range_correct / readable_gold_item_count if readable_gold_item_count > 0 else None
+    all_is_abnormal_recall = all_is_abnormal_correct / all_gold_item_count if all_gold_item_count > 0 else None
+    readable_is_abnormal_recall = readable_is_abnormal_correct / readable_gold_item_count if readable_gold_item_count > 0 else None
+    
+    all_average_recall = sum([
+        all_item_name_recall,
+        all_item_value_recall,
+        all_item_unit_recall,
+        all_item_range_recall,
+        all_is_abnormal_recall,
+    ]) / 5 if all_gold_item_count > 0 else None  # 有标准项目才计算平均值。
+
+    readable_average_recall = sum([
+        readable_item_name_recall,
+        readable_item_value_recall,
+        readable_item_unit_recall,
+        readable_item_range_recall,
+        readable_is_abnormal_recall,
+    ]) / 5 if readable_gold_item_count > 0 else None  # 可读子集为空时保留None。
+    
+    summary = {
+        "grading_method": grading_method,  # LLM语义判断与作者精确规则分别报告。
+        "report_count": len(eval_df),  # 全部参评报告数。
+        "ok_count": int(eval_df["status"].eq("ok").sum()),  # 当前评分协议执行成功的报告数。
+        "error_count": int(eval_df["status"].eq("error").sum()),  # 抽取或所需LLM判分失败的报告数。
+        "skipped_count": int(eval_df["status"].eq("skipped").sum()),  # 来源不可读、未执行抽取的报告数。
+        "all_reports": {
+            "report_count": int(all_reports),
+            "gold_item_count": int(all_gold_item_count),
+            "field_correct": {
+                "item_name": int(all_item_name_correct),
+                "item_value": int(all_item_value_correct),
+                "item_unit": int(all_item_unit_correct),
+                "item_range": int(all_item_range_correct),
+                "is_abnormal": int(all_is_abnormal_correct)
+            },
+            "field_recall": {
+                "item_name": all_item_name_recall,
+                "item_value": all_item_value_recall,
+                "item_unit": all_item_unit_recall,
+                "item_range": all_item_range_recall,
+                "is_abnormal": all_is_abnormal_recall
+            },
+            "average_recall": all_average_recall
+        },
+        "readable_reports": {
+            "report_count": int(readable_reports.sum()),
+            "gold_item_count": int(readable_gold_item_count),
+            "field_correct": {
+                "item_name": int(readable_item_name_correct),
+                "item_value": int(readable_item_value_correct),
+                "item_unit": int(readable_item_unit_correct),
+                "item_range": int(readable_item_range_correct),
+                "is_abnormal": int(readable_is_abnormal_correct)
+            },
+            "field_recall": {
+                "item_name": readable_item_name_recall,
+                "item_value": readable_item_value_recall,
+                "item_unit": readable_item_unit_recall,
+                "item_range": readable_item_range_recall,
+                "is_abnormal": readable_is_abnormal_recall
+            },
+            "average_recall": readable_average_recall
+        }
+    }
+    return eval_df, summary  # 返回逐报告评分表及汇总指标。
+    
+    
+        

@@ -193,6 +193,199 @@ def save_qa_results(records, *, score_fn, config, run_name, result_dir):  # 保�
     return _save_streamed_results(records, summarize_fn=summarize, config=config, run_name=run_name, result_dir=result_dir)  # 复用逐题写入与运行状态管理。
 
 
+def save_report_extraction_results(records, *, score_fn, config, run_name, result_dir, author_score_fn=None):
+    """复用流式保存底座，汇总报告字段成绩及实际调用尝试的成本。"""
+    from collections import Counter  # 汇总规范化规则版本，不把格式处理记为模型调用。
+    from math import isfinite
+    from numbers import Real
+    from statistics import mean, median
+
+    if not callable(score_fn):
+        raise TypeError("score_fn must be callable")
+    if author_score_fn is not None and not callable(author_score_fn):
+        raise TypeError("author_score_fn must be callable or None")
+
+    def summarize(saved):
+        eval_df, metrics = score_fn(saved)  # 标准字段只交给离线评分回调。
+        stage_results = {"extraction": [], "grading": []}
+        image_errors = 0
+        reused_count = 0  # 历史抽取记录只计复用数量，不计新模型调用。
+        revalidated_results = []  # 离线重新解析的响应与新模型调用分开计数。
+        normalization_results = []  # 在线整理及离线重校验共用规范化日志。
+        measured = {"image_prepare_latency_ms": [], "extraction_latency_ms": [], "grading_latency_ms": [], "revalidation_latency_ms": []}
+        for record in saved:
+            called = record["model_called"]
+            if type(called) is not bool:
+                raise TypeError("model_called must be a boolean")
+            result = record["result"]
+            skipped = result["status"] == "skipped"
+            reused = record.get("extraction_reused", False)  # 兼容此前未记录该标志的原始实验。
+            if type(reused) is not bool:
+                raise TypeError("extraction_reused must be a boolean")
+            if reused:
+                if called or skipped or result["status"] not in ("ok", "error"):
+                    raise ValueError("reused extraction requires an uncalled ready-report result")
+                if record["input_status"] != "ready":
+                    raise ValueError("only ready-source extraction results can be reused")
+                if record["image_prepare_latency_ms"] is not None or record["extraction_latency_ms"] is not None:
+                    raise ValueError("reused extraction must not include historical preparation or extraction latency")
+                if not config.get("extraction_reuse", {}).get("enabled"):
+                    raise ValueError("reused extraction requires recorded source provenance")
+                reused_count += 1
+            if skipped and called:
+                raise ValueError("skipped report cannot contain a model attempt")
+            if called:
+                if result["status"] not in ("ok", "error"):
+                    raise ValueError("model attempt requires ok or error result")
+                if not isinstance(record["image_info"], dict):
+                    raise TypeError("model attempt requires prepared image_info")
+                if record["extraction_latency_ms"] is None:
+                    raise ValueError("model attempt requires extraction latency")
+                stage_results["extraction"].append(result)
+            elif not reused:
+                if record["extraction_latency_ms"] is not None:
+                    raise ValueError("unattempted report must have no extraction latency")
+                if result.get("usage_metadata") is not None:
+                    raise ValueError("unattempted report must have no model usage")
+                if not skipped:
+                    if result["status"] != "error":
+                        raise ValueError("unattempted ready report must record an image preparation error")
+                    image_errors += 1
+            if skipped:
+                if record["image_prepare_latency_ms"] is not None:
+                    raise ValueError("source-unavailable report must have no preparation latency")
+            elif not reused and record["image_prepare_latency_ms"] is None:
+                raise ValueError("ready report requires image preparation latency")
+            graded = record.get("grading_called", False)
+            grading_result = record.get("grading_result")
+            grading_latency = record.get("grading_latency_ms")
+            revalidated = record.get("grading_revalidated", False)  # 原模型运行没有离线重校验标志。
+            revalidation_latency = record.get("revalidation_latency_ms")
+            if type(graded) is not bool:
+                raise TypeError("grading_called must be a boolean")
+            if type(revalidated) is not bool:
+                raise TypeError("grading_revalidated must be a boolean")
+            if graded and revalidated:  # 同一条结果不能同时声称新调用和离线复用。
+                raise ValueError("grading cannot be both called and revalidated")
+            if revalidated:
+                if not config.get("revalidation", {}).get("enabled"):
+                    raise ValueError("revalidated grading requires recorded source provenance")
+                if grading_latency is not None or revalidation_latency is None:
+                    raise ValueError("revalidation requires local latency and no model-call latency")
+                if record["original_grading_status"] not in ("ok", "error"):
+                    raise ValueError("revalidation requires an original grading status")
+            elif revalidation_latency is not None:
+                raise ValueError("unattempted revalidation must have no latency")
+            if graded or revalidated:
+                if result["status"] != "ok" or not (called or reused):
+                    raise ValueError("grading requires a successful extraction")
+                if not isinstance(grading_result, dict):
+                    raise TypeError("grading attempt requires a result dictionary")
+                if grading_result["status"] not in ("ok", "error"):
+                    raise ValueError("invalid report grading result status")
+                if graded and grading_latency is None:
+                    raise ValueError("grading attempt requires grading latency")
+                if graded:
+                    stage_results["grading"].append(grading_result)  # 只有本轮实际模型调用进入费用统计。
+                else:
+                    revalidated_results.append((record["original_grading_status"], grading_result))  # 保留离线前后状态。
+                normalization = grading_result.get("normalization")  # 旧响应不要求伪造规范化事件。
+                if normalization is not None:
+                    if not isinstance(normalization, dict) or type(normalization["applied"]) is not bool or not isinstance(normalization["proposed_changes"], list):
+                        raise TypeError("invalid grading normalization metadata")
+                    if normalization["applied"] and (grading_result["status"] != "ok" or not normalization["proposed_changes"]):
+                        raise ValueError("applied normalization requires accepted changes")
+                    normalization_results.append(normalization)
+            elif grading_result is not None or grading_latency is not None:
+                raise ValueError("unattempted grading must have no result or latency")
+            elif config.get("evaluation", {}).get("llm_grading") and result["status"] == "ok":
+                raise ValueError("successful extraction requires an LLM grading attempt")
+            for field, values in measured.items():
+                value = record.get(field)
+                if value is None:
+                    continue
+                if isinstance(value, bool) or not isinstance(value, Real):
+                    raise TypeError(f"{field} must be a real number")
+                if not isfinite(value) or value < 0:
+                    raise ValueError(f"{field} must be finite and nonnegative")
+                values.append(float(value))
+
+        token_fields = ("input_tokens", "output_tokens", "total_tokens")
+        call_results = [result for results in stage_results.values() for result in results]
+        call_summaries = {}
+        for stage, results in (("all", call_results), *stage_results.items()):
+            known_usage = []
+            for result in results:
+                usage = result.get("usage_metadata")
+                if isinstance(usage, dict) and all(type(usage.get(key)) is int and usage[key] >= 0 for key in token_fields):
+                    known_usage.append(usage)
+            call_summaries[stage] = {
+                "call_count": len(results),
+                "ok_count": sum(result["status"] == "ok" for result in results),
+                "error_count": sum(result["status"] == "error" for result in results),
+                "usage_known_count": len(known_usage),
+                "usage_unknown_count": len(results) - len(known_usage),
+                "known_token_totals": {
+                    key: sum(usage[key] for usage in known_usage) if known_usage or not results else None
+                    for key in token_fields
+                },
+            }
+        generation = {
+            "report_count": len(saved),
+            **call_summaries.pop("all"),
+            "extraction_call_count": len(stage_results["extraction"]),
+            "extraction_reused_count": reused_count,
+            "grading_revalidated_count": len(revalidated_results),
+            "grading_call_count": len(stage_results["grading"]),
+            "by_stage": call_summaries,
+            "count_scope": "report_count counts all saved reports; call_count, ok_count and error_count count current-run model invocation attempts, including API errors; reused extractions and revalidated grades are not new calls.",
+            "usage_scope": "Complete usage from current-run extraction and grading calls, including failed responses; excludes historical reused extraction/grading usage, skipped inputs, image preparation errors and unknown or partial usage.",
+        }
+        scopes = {
+            "image_prepare_latency_ms": "per ready-report image preparation attempt; includes reading, hashing, format verification and base64 encoding; excludes model calls",
+            "extraction_latency_ms": "per single-image extraction invocation attempt; includes message construction, model response and structured parsing; excludes image preparation and saving",
+            "grading_latency_ms": "per post-extraction LLM grading invocation attempt; excludes extraction, image preparation and saving",
+            "revalidation_latency_ms": "per local stored-response parsing, normalization and validation; excludes historical model calls and saving",
+        }
+        latency = {
+            field: {"count": len(values), "mean": mean(values) if values else None, "median": median(values) if values else None, "scope": scopes[field]}
+            for field, values in measured.items()
+        }
+        summary = {
+            "metrics": metrics,
+            "generation": generation,
+            "input_processing": {
+                "source_unreadable_count": sum(record["input_status"] == "source_image_unreadable" for record in saved),
+                "image_prepare_error_count": image_errors,
+            },
+            "latency": latency,
+            "per_report": eval_df.to_dict(orient="records"),
+        }
+        summary["normalization"] = {  # 格式层的变动单列，不能称为医学判断提升。
+            "policies": dict(Counter(item["policy"] for item in normalization_results)),
+            "applied_report_count": sum(item["applied"] for item in normalization_results),
+            "applied_event_count": sum(len(item["proposed_changes"]) for item in normalization_results if item["applied"]),
+            "rejected_candidate_report_count": sum(bool(item["proposed_changes"]) and not item["applied"] for item in normalization_results),
+        }
+        if config.get("revalidation", {}).get("enabled"):
+            summary["revalidation"] = {  # 记录派生结果，不覆盖来源运行的失败数量。
+                "report_count": len(saved),
+                "processed_count": len(revalidated_results),
+                "ok_count": sum(result["status"] == "ok" for _, result in revalidated_results),
+                "error_count": sum(result["status"] == "error" for _, result in revalidated_results),
+                "recovered_error_count": sum(before == "error" and result["status"] == "ok" for before, result in revalidated_results),
+                "new_error_count": sum(before == "ok" and result["status"] == "error" for before, result in revalidated_results),
+                "new_model_call_count": 0,
+            }
+        if author_score_fn is not None:
+            author_eval_df, author_metrics = author_score_fn(saved)
+            summary["author_protocol_metrics"] = author_metrics
+            summary["author_protocol_per_report"] = author_eval_df.to_dict(orient="records")
+        return summary
+
+    return _save_streamed_results(records, summarize_fn=summarize, config=config, run_name=run_name, result_dir=result_dir)
+
+
 def save_answer_review_results(records, *, config, run_name, result_dir):  # 保存批量回答审查，不对原答案重新评分。
     from math import isfinite  # 拒绝无法解释的耗时数值。
     from numbers import Real  # 接受实数耗时，不把布尔值当时间。

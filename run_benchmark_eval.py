@@ -10,16 +10,17 @@ import pandas as pd
 from functools import partial
 from langchain_deepseek import ChatDeepSeek  # 创建整批共用的客户端。
 
-from benchmark_data import load_beir_dataset, load_mirage_dataset, load_fdarxbench_split  # 原生检索与问答共用固定划分读取。
-from benchmark_eval import evaluate_beir_retrieval, evaluate_query_rewrite_retrieval, evaluate_multiple_choice, evaluate_label_answers  # 按题型选择已有评分函数。
+from benchmark_data import load_beir_dataset, load_mirage_dataset, load_fdarxbench_split, load_medrepbench_dataset  # 原生数据各自使用明确的读取协议。
+from benchmark_eval import evaluate_beir_retrieval, evaluate_query_rewrite_retrieval, evaluate_multiple_choice, evaluate_label_answers, evaluate_medrepbench_extraction  # 按任务选择已有评分函数。
 from embedding_index import prepare_document_embeddings
 from embedding_adapter import build_embedding_model
 from evidence_review import iter_answer_reviews, iter_answer_revisions, build_evidence_retrieval_graph  # 复用原审查、修订及证据检索图。
-from retrieval_results_io import save_beir_results, save_qa_results, save_answer_review_results, save_answer_revision_results  # 共用已有保存底座，修订成本与评分有单独汇总。
+from retrieval_results_io import save_beir_results, save_qa_results, save_answer_review_results, save_answer_revision_results, save_report_extraction_results, _sha256_file  # 共用流式保存及输入摘要。
 from retrieve_bm25 import build_bm25, retrieve_bm25, load_lucene_bm25, retrieve_lucene_bm25, build_bm25_by_source, retrieve_bm25_by_source  # 复用已完成的来源内索引与检索。
 from retrieve_core import retrieve
 from retrieve_rrf import retrieve_rrf
 from qa_core import iter_question_answers, iter_label_answers  # 选择题与说明书开放式问答使用各自的生成接口。
+from report_extraction import iter_report_extractions, iter_report_revalidations, grade_report_extraction, _index_report_extractions, REPORT_GRADE_NORMALIZATION_POLICY  # 共用原响应合同、身份校验及规则版本。
 
 def check_output_paths(result_dir, run_names):  # 在读取数据或加载模型前，检查本轮全部输出前缀。
     for run_name in run_names:  # 同时支持单组输出和原问题／改写问题两组输出。
@@ -634,6 +635,134 @@ def main_answer_review(config_dir, answers_path, *, model_name, task=None, limit
     )  # 返回review、generation和latency摘要。
 
 
+def main_report_extraction(config_dir, source_dir, *, model_name, limit=None, run_name=None, max_workers=1, judge_model_name="deepseek_v4_pro_report", extraction_path=None, revalidate_path=None):
+    """执行报告抽取及LLM判分，并单列作者协议的精确规则对照。"""
+    for name, value in (("config_dir", config_dir), ("source_dir", source_dir)):
+        if not isinstance(value, (str, Path)):
+            raise TypeError(f"{name} must be a string or Path")
+    if not isinstance(model_name, str):
+        raise TypeError("model_name must be a string")
+    if not model_name.strip():
+        raise ValueError("model_name is empty")
+    if not isinstance(judge_model_name, str):
+        raise TypeError("judge_model_name must be a string")
+    if not judge_model_name.strip():
+        raise ValueError("judge_model_name is empty")
+    if extraction_path is not None and not isinstance(extraction_path, (str, Path)):
+        raise TypeError("extraction_path must be a string or Path")
+    if revalidate_path is not None and not isinstance(revalidate_path, (str, Path)):
+        raise TypeError("revalidate_path must be a string or Path")
+    if revalidate_path is not None and extraction_path is not None:
+        raise ValueError("choose either new grading or offline revalidation")
+    if type(max_workers) is not int:
+        raise TypeError("max_workers must be an integer")
+    if max_workers < 1:
+        raise ValueError("max_workers must be positive")
+    if limit is not None:
+        if type(limit) is not int:
+            raise TypeError("limit must be an integer or None")
+        if limit < 1:
+            raise ValueError("limit must be positive")
+    root = Path(__file__).resolve().parent
+    config_dir = Path(config_dir).resolve()
+    source_dir = Path(source_dir).resolve()
+    default_name = f"medrepbench_grading_{judge_model_name}" if extraction_path is not None else f"medrepbench_image_{model_name}"  # 两种实际工作使用各自的稳定默认名称。
+    if revalidate_path is not None:
+        default_name = "medrepbench_revalidation"  # 离线操作不借未加载模型命名。
+    run_name = run_name if run_name is not None else default_name
+    if not isinstance(run_name, str):
+        raise TypeError("run_name must be a string")
+    if not run_name.strip() or Path(run_name).name != run_name or run_name in (".", ".."):
+        raise ValueError("run_name must be a nonempty filename prefix")
+    check_output_paths(root / "results", [run_name])  # 在读取数据和创建客户端前保护结果。
+
+    manifest_path = source_dir.parent / "source_manifest.json"
+    metadata_path = source_dir / "datasets-meta-zhCN.csv"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    input_sha256 = {str(path): _sha256_file(path) for path in (manifest_path, metadata_path)}
+    files_by_path = {entry["path"]: entry for entry in manifest["files"]}
+    metadata_record = files_by_path["datasets-meta-zhCN.csv"]
+    if input_sha256[str(metadata_path)] != metadata_record["sha256"]:
+        raise ValueError("report metadata differs from the source manifest SHA-256")
+    reports_df, gold_items, data_info = load_medrepbench_dataset(source_dir, manifest_path)
+    available_count = len(reports_df)
+    extraction_records = None  # 不传历史文件时沿用原图片抽取。
+    source_results_path = revalidate_path if revalidate_path is not None else extraction_path  # 两种复用操作读取同一JSONL合同。
+    extraction_reuse = {"enabled": source_results_path is not None}  # 不把历史调用计入新费用。
+    if source_results_path is not None:
+        source_results_path = Path(source_results_path).resolve()  # 固定本轮实际读取的历史文件路径。
+        extraction_bytes = source_results_path.read_bytes()  # 解析和摘要基于同一次读取。
+        extraction_records = [json.loads(line) for line in extraction_bytes.decode("utf-8").splitlines() if line.strip()]  # 读取原JSONL，保留全部响应字段。
+        _index_report_extractions(reports_df, extraction_records)  # 应用limit前核对原完整集合，避免静默遗漏或跨版本复用。
+        extraction_reuse.update({
+            "path": str(source_results_path),  # 原始抽取及判分产物位置。
+            "sha256": hashlib.sha256(extraction_bytes).hexdigest(),  # 固定本次真正读取的内容。
+            "source_record_count": len(extraction_records),  # 区分原文件总量与本轮选中量。
+            "scope": "Reuse extraction and reparse stored grading responses; no new model calls" if revalidate_path is not None else "Reuse extraction result and prepared image identity; discard historical grading and timings; count only new grading calls",  # 区分新判分与离线重校验。
+        })
+        input_sha256[str(source_results_path)] = extraction_reuse["sha256"]  # 历史响应也是本轮评价输入。
+    if limit is not None:
+        reports_df = reports_df.iloc[:limit].copy()
+        gold_items = {report_id: gold_items[report_id] for report_id in reports_df["id"]}
+        if extraction_records is not None:
+            selected_ids = set(reports_df["id"])  # 按当前报告集合取对应的历史预测。
+            extraction_records = [record for record in extraction_records if record["report_id"] in selected_ids]
+    selected_readable = int(reports_df["input_status"].eq("ready").sum())
+    llm = None  # 仅重判时不创建图片抽取客户端。
+    llm_config = None  # 未加载的模型不记录成当前使用的配置。
+    if extraction_records is None:
+        llm, llm_config = build_llm(config_dir, model_name, env_path=root / ".env")
+    judge_llm = None  # 离线重校验不创建任何模型客户端。
+    judge_config = None
+    if revalidate_path is None:
+        judge_llm, judge_config = build_llm(config_dir, judge_model_name, env_path=root / ".env")
+
+    config = {
+        "task": "medrepbench_objective_extraction",
+        "dataset_format": "medrepbench",
+        "source_dir": str(source_dir),
+        "source_manifest": str(manifest_path),
+        "data_info": data_info,
+        "available_report_count": available_count,
+        "selected_report_count": len(reports_df),
+        "selected_readable_count": selected_readable,
+        "report_subset_ids": reports_df["id"].tolist(),
+        "benchmark_scope": "Selected author Laboratory reports with nonempty items; unavailable source images retained; no train/dev/test split is asserted",
+        "max_workers": max_workers,
+        "result_order": "input",
+        "llm": llm_config,
+        "extraction_reuse": extraction_reuse,  # 原预测身份与本次新增模型成本分开。
+        "grading": None if revalidate_path is not None else {"model_name": judge_model_name, **judge_config, "call_scope": "one grading invocation after each successful extraction, including empty predicted item lists"},
+        "revalidation": {"enabled": revalidate_path is not None, "policy": REPORT_GRADE_NORMALIZATION_POLICY, "source_results_path": str(source_results_path) if revalidate_path is not None else None},  # 原响应身份由input_sha256固定。
+        "image_input": {"detail": "high", "client_transform": "none", "mime_source": "decoded file content"},
+        "evaluation": {
+            "llm_grading": True,
+            "primary_protocol": "project-defined per-reference-item LLM field judgments over complete predictions",
+            "author_protocol_comparison": "MedRepBench objective normalization, top-gold-count truncation and greedy name matching; reported separately",
+            "groups": ["all_reports", "readable_reports"],
+        },
+        "input_sha256": input_sha256,
+        "source_sha256": {
+            name: _sha256_file(root / name)
+            for name in ("benchmark_data.py", "benchmark_eval.py", "report_extraction.py", "qa_core.py", "retrieval_results_io.py", "run_benchmark_eval.py")
+        },
+    }
+    execution_mode = "复用抽取，仅执行判分" if extraction_records is not None else "图片抽取后判分"  # 终端明确本轮调用范围。
+    if revalidate_path is not None:
+        execution_mode = "离线重校验原判分响应，零模型调用"
+    print(f"读取{len(reports_df)}份报告；可读{selected_readable}份；来源不可读{len(reports_df) - selected_readable}份；并发{max_workers}；{execution_mode}。", flush=True)
+    score_fn = partial(evaluate_medrepbench_extraction, reports_df, gold_items, grading_method="llm")
+    author_score_fn = partial(evaluate_medrepbench_extraction, reports_df, gold_items, grading_method="author")
+    if revalidate_path is not None:
+        records = iter_report_revalidations(reports_df, extraction_records, gold_items=gold_items, max_workers=max_workers)  # 同一保存器记录零新增模型用量。
+    else:
+        def grading_fn(report_id, predicted_items):
+            return grade_report_extraction(gold_items[report_id], predicted_items, llm=judge_llm)
+
+        records = iter_report_extractions(reports_df, llm=llm, max_workers=max_workers, grading_fn=grading_fn, extraction_records=extraction_records)
+    return save_report_extraction_results(records, score_fn=score_fn, author_score_fn=author_score_fn, config=config, run_name=run_name, result_dir=root / "results")
+
+
 if __name__ == "__main__":
     root = Path(__file__).resolve().parent
 
@@ -642,7 +771,7 @@ if __name__ == "__main__":
     parser.add_argument("--cache", type=Path, default=root / "cache" / "embeddings") # 指定缓存文件路径
     parser.add_argument("--config", type=Path, default=root / "configs") # 指定配置文件路径
     parser.add_argument("--data-dir", type=Path, default=root / "data" / "external" / "nfcorpus" / "prepared" / "nfcorpus" ) # 指定数据文件路径
-    parser.add_argument("--dataset-format", choices=["beir", "fdarxbench"], default="beir", help="数据布局，默认保留原BEIR检索与MIRAGE问答入口")  # 原生标签布局显式选择。
+    parser.add_argument("--dataset-format", choices=["beir", "fdarxbench", "medrepbench"], default="beir", help="数据布局；medrepbench使用--data-dir指定原件source目录")  # 报告布局显式进入字段抽取。
     parser.add_argument("--split-manifest", type=Path, default=None, help="原生benchmark预先冻结的项目划分清单")  # 不在评测中重新分组。
     parser.add_argument("--embedding-model", choices=["bge_small", "qwen3_8b"], default="bge_small")
     parser.add_argument("--split", choices=["dev", "train", "test", "heldout"], default="dev") # heldout仅用于显式原生数据协议，BEIR读取仍检查原有划分。
@@ -652,13 +781,15 @@ if __name__ == "__main__":
     parser.add_argument("--benchmark", type=Path, default=None) # QA 题库路径，同时决定是否进入 QA 分支
     parser.add_argument("--answer-results", type=Path, default=None, help="审查或修订已保存的回答JSONL")  # 原回答路径继续沿用现有参数。
     parser.add_argument("--review-results", type=Path, default=None, help="复用已保存的审查JSONL执行答案修订")  # 第二份输入存在时才进入新增修订分支。
+    parser.add_argument("--extraction-results", type=Path, default=None, help="MedRepBench复用历史抽取JSONL，仅执行新的字段判分")  # 原入口增量支持重判，不新增运行脚本。
+    parser.add_argument("--revalidate-results", type=Path, default=None, help="MedRepBench离线重校验已保存判分响应，不调用模型")  # 与新判分明确区分。
     parser.add_argument("--no-revision-feedback", dest="use_feedback", action="store_false", default=True, help="在答案修订分支重新作答时不提供原答案和审查反馈")  # 不传时保持原行为，传入此标志才将开关设为False。
     parser.add_argument("--model-name", default="deepseek_flash") # 选择已有 LLM 配置
-    parser.add_argument("--judge-model-name", default="deepseek_v4_pro", help="说明书开放式问答的独立判分模型配置")  # 沿用既有模型配置文件。
+    parser.add_argument("--judge-model-name", default="deepseek_v4_pro", help="说明书问答或报告字段的独立判分模型配置")  # 沿用既有模型配置文件。
     parser.add_argument("--context-mode", choices=["retrieved", "full_label"], default=None, help="在FDARxBench中启用开放式问答，选择检索段落或全部非空说明书段落")  # 不传时保留原检索评测。
     parser.add_argument("--task", default=None) # 选择子任务，例如 pubmedqa, 默认读取全部任务
     parser.add_argument("--limit", type=int, default=None) # 可选题数上限，默认处理全部选中题目
-    parser.add_argument("--workers", type=int, default=1, help="每组同时处理的题目数，默认1；当前用于原生说明书QA")  # 不改变单题内的检索／评估／回答顺序。
+    parser.add_argument("--workers", type=int, default=1, help="每组同时处理的题目或报告数，默认1；用于原生说明书QA和报告抽取")  # 单条输入内部执行顺序保持。
     parser.add_argument("--mode", choices=["closed_book", "rag"], default="closed_book")
     
     parser.add_argument("--evidences", type=Path, default=None)  # 指定RAG实际检索的证据文件。
@@ -670,12 +801,24 @@ if __name__ == "__main__":
     
                             
     args = parser.parse_args()
+    report_extraction = args.dataset_format == "medrepbench"
+    if args.extraction_results is not None and not report_extraction:
+        parser.error("--extraction-results requires --dataset-format medrepbench")  # 其他任务不接受报告抽取结果。
+    if args.revalidate_results is not None and not report_extraction:
+        parser.error("--revalidate-results requires --dataset-format medrepbench")
+    if args.revalidate_results is not None and args.extraction_results is not None:
+        parser.error("--revalidate-results and --extraction-results cannot be used together")
     if args.workers < 1: parser.error("--workers must be positive")  # 在任何输出或客户端构造前拒绝无效并发数。
-    if args.workers != 1 and not (args.dataset_format == "fdarxbench" and args.context_mode is not None and args.answer_results is None):
-        parser.error("--workers currently requires FDARxBench label QA")  # 不将参数静默套入其他评测分支。
+    if args.workers != 1 and not (report_extraction or (args.dataset_format == "fdarxbench" and args.context_mode is not None and args.answer_results is None)):
+        parser.error("--workers requires FDARxBench label QA or MedRepBench report extraction")  # 只接入已支持并发的执行层。
     if args.context_mode is not None and args.dataset_format != "fdarxbench":  # 原选择题不使用原生说明书材料模式。
         parser.error("--context-mode requires --dataset-format fdarxbench")  # 在读取数据或构造客户端前拒绝冲突。
-    if args.dataset_format != "beir" or args.split_manifest is not None:  # 原生检索及问答共用明确的数据和划分参数。
+    if report_extraction:
+        if any(value is not None for value in (args.benchmark, args.answer_results, args.review_results, args.split_manifest, args.rewrite_results, args.evidences, args.index, args.task, args.context_mode)) or args.agentic_retrieval:
+            parser.error("MedRepBench report extraction uses --data-dir without QA, retrieval or split inputs")
+        if args.split != "dev" or args.mode != "closed_book":
+            parser.error("MedRepBench report extraction does not use --split or --mode; leave their shared defaults unchanged")
+    elif args.dataset_format != "beir" or args.split_manifest is not None:  # 原生检索及问答共用明确的数据和划分参数。
         if args.benchmark is not None or args.answer_results is not None:
             parser.error("FDARxBench uses --data-dir and --split-manifest, without --benchmark or --answer-results")  # 避免把原生文件送入选择题读取器。
         if args.dataset_format == "beir" or args.split_manifest is None:
@@ -713,7 +856,13 @@ if __name__ == "__main__":
     limit = args.limit
     mode = args.mode
     
-    if answer_results_path is not None:
+    if report_extraction:
+        summary = main_report_extraction(config_dir, data_dir, model_name=model_name, limit=limit, run_name=run_name, max_workers=args.workers, judge_model_name=args.judge_model_name, extraction_path=args.extraction_results, revalidate_path=args.revalidate_results)
+        summary_keys = ["metrics", "author_protocol_metrics", "generation", "normalization", "input_processing", "latency"]  # 同时显示格式层处理，避免误解为模型提分。
+        if args.revalidate_results is not None:
+            summary_keys.append("revalidation")
+        print(json.dumps({key: summary[key] for key in summary_keys}, ensure_ascii=False, indent=2))
+    elif answer_results_path is not None:
         summary = main_answer_review(config_dir, answer_results_path, model_name=model_name, task=task, limit=limit, run_name=run_name, reviews_path=args.review_results, benchmark_path=benchmark, use_feedback=args.use_feedback)  # 沿用原入口并转交命令行布尔值。
         summary_keys = ("original_metrics", "metrics", "comparison", "revision", "generation", "latency") if args.review_results is not None else ("review", "generation", "latency")  # 修订显示前后评分，原审查显示字段保持。
         print(json.dumps({key: summary[key] for key in summary_keys}, ensure_ascii=False, indent=2))  # 逐题原始内容仍由保存函数写入JSONL。

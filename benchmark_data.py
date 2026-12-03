@@ -285,3 +285,57 @@ def load_mirage_dataset(benchmark_path, *, task=None):
     questions_df = pd.DataFrame(questions)
 
     return questions_df, gold_answers
+
+
+def load_medrepbench_dataset(source_dir, manifest_path):
+    """读取客观字段任务的报告记录、独立标注和数据身份，保留不可读取的输入记录。"""
+    for name, value in (("source_dir", source_dir), ("manifest_path", manifest_path)):
+        if not isinstance(value, (str, Path)): raise TypeError(f"{name} must be a string or Path")
+    source_dir = Path(source_dir).resolve()
+    manifest_path = Path(manifest_path).resolve()
+    if not source_dir.exists(): raise FileNotFoundError(source_dir)
+    if not source_dir.is_dir(): raise NotADirectoryError(source_dir)
+    if not manifest_path.is_file(): raise FileNotFoundError(manifest_path)
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if manifest["repo_id"] != "MedRepBench/MedRepBench": raise ValueError("manifest belongs to another dataset")
+    csv_path = source_dir / "datasets-meta-zhCN.csv"
+    if not csv_path.is_file(): raise FileNotFoundError(csv_path)
+    metadata_df = pd.read_csv(csv_path, encoding="utf-8-sig", dtype=str, keep_default_na=False)
+    for field in ("image", "meta", "items"):
+        if field not in metadata_df: raise KeyError(field)
+    files_by_path = {entry["path"]: entry for entry in manifest["files"]}
+    decoded_paths = {entry["path"] for entry in manifest["inventory"]["image_dimensions"]}
+    
+    reports = []
+    gold_items = {}
+    for index, row in metadata_df.iterrows():  # index用于记录原CSV位置。
+        meta = json.loads(row["meta"] or "{}")  # meta是对象。
+        items = json.loads(row["items"] or "[]")  # items是列表。
+        if meta.get("type") == "Laboratory" and items:  # 保留有标注的检验报告。
+            relative_path = "censored/" + row["image"]  # 用于查找文件信息和解码记录。
+            report_id = "medrepbench:" + row["image"]  # 报告与标准标注共用的ID。
+            
+            reports.append({
+                "id": report_id,  # 后面关联gold_items时使用同一个ID。
+                "image": row["image"],  # 保留作者文件名，供原始评价格式关联。
+                "image_path": str(source_dir / relative_path),  # 路径保存为可写入JSON的字符串。
+                "image_sha256": files_by_path[relative_path]["sha256"],  # 先找到文件记录，再取摘要。
+                "input_status": "ready" if relative_path in decoded_paths else "source_image_unreadable",  # 查询的是路径字符串。
+                "source_id": f"medrepbench:{manifest['revision']}:{row['image']}",  # 标识具体版本的图片。
+                "locator": {
+                    "metadata_file": str(csv_path),  # 标注所在文件。
+                    "record_index": int(index),  # 从0开始的CSV记录序号。
+                },
+            })
+            
+            gold_items[report_id] = items  # 原样保存标注，不放入报告表。
+    
+    reports_df = pd.DataFrame(reports)
+    data_info = {
+        "version": manifest["revision"],  # 作者数据版本。
+        "license": manifest["license"],  # 原许可声明。
+        "selected_num": len(reports_df),  # 选中的报告总数。
+        "readable_num": int(reports_df["input_status"].eq("ready").sum()),  # 可读报告数。
+        "unreadable_num": int(reports_df["input_status"].eq("source_image_unreadable").sum()),  # 来源不可读报告数。
+    }
+    return reports_df, gold_items, data_info  # 公开输入、标准标注和数据身份分别返回。

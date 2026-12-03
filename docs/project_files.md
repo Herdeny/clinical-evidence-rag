@@ -1,5 +1,33 @@
 # 现在应该看哪些文件
 
+**当前完成：格式归一化及离线派生重校验。** 原report_extraction.py新增_normalize_report_grade、revalidate_report_grading、iter_report_revalidations，原响应整理记录规则unmatched_all_false_v1及候选事件；只对五False非空下标置null并加入unused，原完整校验保持，失败候选不应用。schema、提示词和用户模型调用／原迭代业务不变。原run_benchmark_eval增加--revalidate-results，原保存器记录grading_revalidated与零新增调用／用量，没有新根脚本。
+
+**实际结果已保存，无需再运行。** medrepbench_grading_revalidation_818_01完整818／686旧判分／132跳过，677有效、9失败、恢复35份／55事件。可读派生LLM字段平均召回80.0748%，原付费实测73.6656%和44失败保持；作者协议61.7175%不变。所有原raw／模型判断不变，不称模型提分。generation新增API／tokens均0，原usage保留在逐题溯源。16固定场景和完整串并发／入口／保存／CLI验证通过，见results/medrepbench_grading_normalization_validation_01.json及medrepbench_grading_revalidation_818_01_validation.json。
+
+**下一步是OCR对照选型。** 保留9未解决判断／匹配矛盾，暂不再次付费重判。先核查成熟OCR／版面工具、模型许可及公开样本评价条件，再给用户完整函数任务包；未选新后端或下载。字段bbox和下游证据链接线仍未完成，阶段集中提交时排除Notebook删除、.vscode及改写草稿。以下是此前实测与诊断历史。
+
+**最新：完整仅判分实测已完成。** medrepbench_deepseek_v4_pro_regrade_818_01复用686份原预测、保留132来源不可读，新增686次Pro／0次Flash。642有效／44失败，原564／122；80恢复、2新增失败。可读LLM平均字段召回62.10%→73.67%，作者协议61.72%完全保持，不能称为图像抽取提分。新增2006695tokens均已知，原数据／源码与配置身份、两协议及作者原脚本复算、失败分类与成本均核验；详见results/medrepbench_deepseek_v4_pro_regrade_818_01_validation.json和_comparison.json，原新旧产物都未改。
+
+**原诊断的后续处理已完成。** 35候选已通过有日志格式规范化形成独立派生结果，另9歧义保留；原源运行和模型判断不改。当前入口及结果见本文件首段，不再安排用户重写格式函数或重跑旧实验。
+
+**当前：MedRepBench完整02实测已验收，先修判分协议。** 用户实际818记录／686合法抽取／132来源不可读；Pro判分564有效、122失败。可读子集LLM平均字段召回62.10%，作者精确协议61.72%；LLM失败覆盖1383个参考项目、仍在分母，分数不是纯抽取能力。111份匹配下标与名称false矛盾，另11份额外包装对象；无API或截断错误，一份同时存在重复预测下标。不删校验或失败题提高分数。
+
+**已保存的复核。** results/medrepbench_deepseek_flash_image_818_02_validation.json记录五份原输出摘要、源码／配置／输入身份、全818来源关联、作者原脚本独立复算、原评价表及3181032实际tokens核对。进程退出0，耗时29:54.48；1372调用、未知用量0。原02产物不覆盖，准备记录是历史，运行状态以_run.json的completed为准。助手没有调用API、下载、改核心或提交。
+
+**本轮范围。** 只强化既定判分规则的提示表达，原匹配／评分定义保持。复用原02全部预测，对所有686可读报告用同一提示重新判分，原818记录与原结果均保留，避免将新旧提示判分混成一组；具体剩余代码及验收状态见本文件首段。
+
+**以下为已完成的阶段准备历史，当前状态以上述02为准。**
+
+**最新完成：benchmark_eval.py字段评分通过。** 用户修正三处计算后，原模块实际导入执行9组非医疗样例通过，含0.9／0.6两组平均、漏项／截断／重复／失败分母、空子集None及空异常；预测倒序关联、输入不变、严格JSON保存和旧函数保持均通过。实际读取818报告的空预测软件对照确认完整6109／可读686报告5077项目，132来源不可读保留；不是模型输出或抽取成绩。结果results/medrepbench_scoring_validation_01.json为passed，前轮review保留历史。下一步核实并接实际图片抽取后端，沿用[输入及评分合同](benchmark_scope.md#medrepbench-field-scoring)和原批量入口／保存；本轮无业务代改、模型或下载，当前不提交。
+
+**最新完成：MedRepBench原生读取通过。** benchmark_data.load_medrepbench_dataset由用户补齐，助手只恢复image文件名字段；实际818条报告、686可读／132来源不可读、独立gold818键／6109项目全部与原件逐条对应，顺序／路径／摘要／来源／定位和空标注保持，公开报告表无gold且可写JSON。data_info沿用用户现有五个键；旧读取定义未变。核验results/medrepbench_reader_validation_01.json为passed，未调用模型或下载。下一步先准备benchmark_eval中的字段规范化／匹配／计分整包接口，业务继续用户写；当前尚未实现OCR、抽取和字段评价，也不零碎提交。以下未完成读取／下载段为历史。
+
+**当前用户编写：benchmark_data.py末尾load_medrepbench_dataset。** 02下载和核验完成，1934原件均匹配；1925报告中818份有客观标注、6109项目，686图可读／132作者空图不可读。1107清点事件只是1106空items＋1空meta，不是非空JSON损坏；原manifest不改，解释见results/medrepbench_source_download_02_validation.json。原生读取函数已准备路径／列名和metadata_df／manifest／files_by_path／decoded_paths，旧函数保持；用户替换末尾NotImplementedError，实现作者Laboratory非空items选择、全部818条可用性记录、独立gold_items和data_info三返回。标注空串原样留存，132不可用不默默删，report表不含gold。没有OCR、模型或新评分成绩；不重复下载、不提交，细节见PROJECT_CONTEXT首节及[报告读取合同](benchmark_scope.md#medrepbench-native-reader)。下方下载准备均为历史。
+
+**当前先恢复下载02：** 01遭HF匿名IP 429，尚未进入字段统计。先在终端执行bash /home/wzh/clinical-evidence-rag/scripts/project_env.sh /home/wzh/miniforge3/envs/all-in-rag/bin/hf auth login（只读token，不发聊天，git credential选n），再执行bash /home/wzh/clinical-evidence-rag/results/medrepbench_source_download_02_source_snapshot/user_terminal_command.sh。02使用项目内登录，先核验已有原件、只串行补缺，429遵守等待头并有限重试；同固定数据目标，无模型调用，不升级环境。01原源码／日志／资源保持。离线检查当时320完整、1614缺失、0错摘要；远端387空图另列，不能混同下载损坏，完整候选规模待用户运行统计。恢复／软件检查／准备记录同02前缀；以下01准备为历史，不重复同名命令。
+
+**当前任务：报告多模态原件下载与清点。** 用户运行bash /home/wzh/clinical-evidence-rag/results/medrepbench_source_download_01_source_snapshot/user_terminal_command.sh。固定MedRepBench作者版本e7f968085012e6760895c531cedf344f812e54ff，远端1925图约2.04GB，CC BY-NC 4.0；图片及CSV实际有效数仍待用户下载。来源、文件摘要、解码／重复／缺失和字段类型统计均在data/external/medrepbench/raw/hf-该版本/source_manifest.json，原件在其source子目录，项目缓存不改。采集快照只做I/O与异常记录，不执行作者代码、去重／修标注、划分或模型。准备及非医疗检查在results/medrepbench_source_download_01_preparation.json与_software_validation.json。先读统计再给完整字段抽取核心包，扩展既有读取／评分／入口／保存，不把公开字段标注说成CT指南或bbox金标。此前说明书阶段已同步1b6c3cf，当前不零碎提交。
+
 **当前完成：说明书补查1轮／最多2轮完整3,696题已实测核验。** 正确3097→3214（83.79%→86.96%），176改善／59退步净117；1237题补查、1104题最终有新段落，后者149改善／31退步。最终输入相同的2461题净少2，另131题仅重排净多1；4题相同回答文字judge等级不同，不能把全部变化或单次成绩当稳定医学收益。总tokens37956624→44518698（含离线判分，+17.29%），比普通Top10约2.50倍、比全标签少27.91%；两组最终技术错误0，另有1次评估局部ID被拒绝且失败用量保留。原件／配置／源码／初查排名／RRF／来源定位／独立评分／保存摘要／终端和全部实际调用用量已核对，报告results/fdarxbench_label_agent_rounds_comparison_dev_01_validation.json，逐题与分组在同前缀_paired.jsonl及_comparison.json。[完整实测](benchmark_scope.md#fdarxbench-label-agent-dev-result)。原输出未改、助手无新API或搜索；本阶段集中收尾，普通RAG默认和可选Agent保持，后续先核实报告多模态公开样本与评测，留出仍未使用。下方是已完成的接线及准备历史，旧命令不重复运行。
 
 **题目并发：** 原qa_core.iter_label_answers增量支持max_workers，原run_benchmark_eval.py使用--workers，默认1；当前两组命令各--workers 4，合计最多8题，单题业务顺序保持，主线程按输入序保存。线程池只提交一个并发窗口，每题状态独立，整批复用索引／图／客户端；固定响应串并行结果与成本相同，报告results/fdarxbench_label_question_workers_validation_02.json通过，未运行真实API或实测速度。当前仅原生说明书QA接入，不默认扩到旧选择题。启动器及准备SHA已同步更新，仍由用户执行下面完整对照。
