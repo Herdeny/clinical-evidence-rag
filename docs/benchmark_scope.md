@@ -536,6 +536,93 @@ wait
 
 **阶段结论和下一任务。** 已实现给定产品标签内的开放式问答、合法拒答、独立参考判分及可回查成本；没有实现自动产品身份解析或说明书任务的Agent补查，也不据LLM判分声明临床有效性。下一阶段优先在原检索／评估图中增量研究同一说明书内的缺章节定向补查、停止及成本对照，以当前Top-10为基线、全标签为材料对照；具体路由与新实验尚未实现，不用标准类别或参考位置触发补查，不默认保证超过现有结果，不提前读取留出成绩。三源与报告多模态仍是独立待验收目标。
 
+<a id="fdarxbench-label-agent-dev-result"></a>
+
+### FDARxBench有限补查：2026-12-03完整3,696题开发对照
+
+用户完整运行`fdarxbench_bm25_agentic_r1_dev_3696_01`与`fdarxbench_bm25_agentic_r2_dev_3696_01`。相同dev3,696题（事实2,224、跨章节708、拒答764），相同来源内BM25、k10、RRF60、Flash运行时模型及V4 Pro离线judge；初查不改写，题目set_id限制所有轮次。两组均评估当前材料，仅总检索预算不同：1轮只初查，2轮最多补查一次，最终均最多10段。图只管理取材，停止后由原回答函数依据最终材料回答或合法拒答；gold仅参与生成后的离线评分。两组各--workers 4并行，题内顺序保持、按固定输入序保存，未查看heldout13,511及最终MIRAGE7,663题。
+
+| 项目 | 总共1轮 | 最多2轮 |
+| --- | ---: | ---: |
+| 正确／全部题数 | 3,097／3,696 | 3,214／3,696 |
+| Accuracy | 83.793290% | 86.958874% |
+| Macro-accuracy | 86.288643% | 89.069215% |
+| 事实题正确 | 1,774／2,224 | 1,859／2,224 |
+| 跨章节题正确 | 573／708 | 605／708 |
+| 正确拒答 | 750／764 | 750／764 |
+| 拒答Precision／Recall／F1 | 0.821468／0.981675／0.894454 | 0.910194／0.981675／0.944584 |
+| 非拒答标准题中模型拒答数 | 163 | 74 |
+| 离线judge A／B／C | 2,347／420／2 | 2,464／391／3 |
+| 最终生成或必需判分技术错误 | 0 | 0 |
+
+整体176题由错变对、59题由对变错，净增加117题，即3.1656个百分点。事实题132改善／47退步，跨章节43／11，拒答1／1；拒答类净分不变。与此前普通Top-10的3,098正确相比，1轮为45改善／46退步、净少1题，全部生成输入相同；2轮为181改善／65退步、净多116题。与全标签3,360正确相比，2轮仍少146题，全标签相对它217改善／71退步。上述均保留全部分母和双向变化，不只展示改善案例。
+
+**补查实际发生在哪里。** 2轮组初次评估判充分2,459题，1,237题生成缺口查询并实际执行第二次检索；其中133题最终没有新段落而停止（131题顺序改变、2题完全相同），其余1,104题引入新最终段落并再评估。最终动作2,659 generate／1,037 stop，stop分别903预算耗尽、133无新证据、1评估错误。1轮组2,447 generate／1,249预算耗尽。两组初次评估的输入相同，但充分性判断有34题不同：23题1轮判不足／2轮判充分，11题相反；不将这些自评当独立标注。
+
+| 按最终输入变化分组 | 题数 | 1轮正确 | 2轮正确 | 改善／退步 |
+| --- | ---: | ---: | ---: | ---: |
+| 引入新最终段落 | 1,104 | 754 | 872 | 149／31 |
+| 相同ID仅顺序变化 | 131 | 128 | 129 | 1／0 |
+| 最终生成输入完全相同 | 2,461 | 2,215 | 2,213 | 26／28 |
+
+改善集中于引入新段落组，净118题；其余组净少1题。它支持继续保留这条可选补查链路，但不是对新证据因果效应的独立估计。2,033题两组回答文字相同，其中4题相同问题／参考答案／预测文字却获得不同judge等级，题号为`8b1201edc0a62c63`（A→B）、`ba65efbb0bbccd6b`、`2aea68320bfbd94b`、`7846800479371b6b`（后三条B→A，均带fdarxbench前缀）。原始工具参数、理由、响应ID及用量均保留，没有重判或按有利等级改分。相同生成／判分输入由固定源码与保存的字段重建，不声称另行捕获了HTTP请求；温度0及相同指纹均不保证结果完全相同。当前只有一次完整运行，不能宣称稳定提升、独立医生复核或论文同条件复现。
+
+**位置覆盖诊断。** 仅对有作者位置的2,932道事实／跨章节题计算，拒答题不因空集合而被视作“位置齐全”：逐题平均位置Recall从0.782113增至0.822869，全部候选位置找齐2,077→2,182题。初查位置未齐855题，正确405→522，151改善／34退步；初查位置齐2,077题，正确1,942→1,942，24／24。作者context含候选位置，不是语义支持真值；位置覆盖增加不能直接当作引用支持率或临床正确率。
+
+| 成本／执行 | 总共1轮 | 最多2轮 |
+| --- | ---: | ---: |
+| 最终回答调用 | 3,696 | 3,696 |
+| 离线判分调用 | 2,769 | 2,858 |
+| 证据评估调用 | 3,696 | 4,800 |
+| 缺口查询生成调用 | 0 | 1,237 |
+| 全部模型调用 | 10,161 | 12,591 |
+| 回答生成tokens | 14,967,877 | 14,800,960 |
+| 评估tokens | 20,185,017 | 25,931,233 |
+| 查询生成tokens | 0 | 885,619 |
+| 离线判分tokens | 2,803,730 | 2,900,886 |
+| 总tokens | 37,956,624 | 44,518,698 |
+| 运行时tokens，排除离线判分 | 35,152,894 | 41,617,812 |
+| CLI墙钟 | 1:08:20 | 1:30:27 |
+| 峰值RSS | 814,832KiB（约795.73MiB） | 847,648KiB（约827.78MiB） |
+
+2轮总tokens相对1轮增加17.29%，仅运行时增加18.39%；相对普通Top-10总tokens为2.50倍、仅运行时2.78倍。相对全标签总tokens减少27.91%、运行时减少29.25%，同时准确率低3.95个百分点。全部22,752次调用的用量已知，总82,475,322 tokens，含下述失败评估；离线judge不属于默认在线服务调用，token比值不是金额比值。两组共享机器与API、各4题并发，不能与此前串行且调用流程不同的基线直接计算并行加速比。
+
+**真实失败及回退。** `fdarxbench:1480ac830f1cc916`第二轮评估返回`PASSAGE_0000`等局部标记，未逐字使用输入的完整`fdarxbench:{set_id}:PASSAGE_…`ID。程序按既有身份校验记为`Non-existed id in hits`，停止取材并保留raw_response及3,921 tokens，没有猜测补全ID、放松规则或把评估标为充分。最终仍使用本题实际最终hits生成，回答和judge成功且被判正确；这是1次图内失败，不与最终题目技术错误0混为一谈。
+
+**核验与产物。** `results/fdarxbench_label_agent_rounds_comparison_dev_01_validation.json`通过源码／配置／原件／划分／启动器SHA核对，两个新完整保存摘要用现有保存器在临时目录重算、与原摘要逐项一致；评分器与独立正确／拒答公式、终端输出、所有段落正文／位置／来源、原始初查排名分数、独立RRF与路由／预算／历史、所有调用raw工具参数及provider用量均核对。两组和旧两基线全部原始输出SHA保持。`…_comparison.json`保存四条件、分组、失败和判分差异；`…_paired.jsonl`保存同3,696题逐题差异。准备记录仍保留其当时prepared_not_executed状态，真实完成由run.json、资源退出0及本核验报告证明。助手没有新增真实API、模型构造、索引构建、搜索或.env读取。阶段按实现、实测和分析集中交付，保留普通RAG默认和Agent可选开关，不继续围绕同dev提示词追分。
+
+<a id="fdarxbench-label-agent-plan"></a>
+
+### 指定说明书内的有限补查：接线及实验准备历史
+
+用户已完成下列四处业务，助手清理最后一行遗留占位，并在既有main_qa／CLI／save_qa_results接图及四阶段成本；没有新增根目录脚本。最终软件报告results/fdarxbench_label_agent_integration_validation_01.json为passed：11题固定响应覆盖首次／补查充分、预算、重复、无新证据、两类模型调用的API及解析失败、空材料及病例越界；题号每轮透传、来源约束、图复用及逐题隔离有效。四阶段39次固定调用37已知／2未知、示例tokens259；5题已处理图错误仍最终生成，回答／judge技术错误另计。零改写的对照不计未知成本，原普通标签与选择题图摘要保持；两预算原入口及实际CLI透传、默认命名、防覆盖、九份源码记录均核对。以上只验证软件，不是新的模型效果。
+
+当时启动命令为`bash results/fdarxbench_label_agent_rounds_comparison_dev_01_source_snapshot/user_terminal_command.sh`，用户现已执行完成，真实结果见上节；以下保留准备条件，不重复运行同名前缀。并行运行fdarxbench_bm25_agentic_r1_dev_3696_01与fdarxbench_bm25_agentic_r2_dev_3696_01，各3696题、均--workers 4，合计最多8题在处理；首次查询原样、每轮及最终最多10段、RRF60、同Flash运行时／V4 Pro离线judge。两组都评估材料，唯一预算差异为是否允许一次补查，生成及判分提示保持；CLI沿用--config／--model-name／--agentic-retrieval／--max-retrieval-rounds，显式--review-task label_qa。原生保存独立报告handled_graph_error_question_count，不把评估失败说成材料充分或隐藏其成本；context_latency_ms只求各轮检索时间，整图墙钟另列，模型四阶段各自统计。新两组全部原始输出受保护，不继承上次中断覆盖授权，旧Top-10／全标签结果保持。准备记录同前缀_preparation.json仍保留当时的prepared_not_executed，9运行模块加配置／包装共11份SHA、原件／划分及qid均固定；助手没有真实API／模型／索引或.env读取。一次预算对照不保证所有差异都是新证据收益。以下为接口合同与此前准备过程，四个占位已清除。
+
+题目并发是既有迭代器的执行层改动：单题流程原样抽出，标准库线程池只提交max_workers个任务，结果仍按输入顺序交给原主线程保存；默认--workers 1，当前仅原生说明书QA接入。每题图状态和历史独立，单题内的依赖顺序及条件判分保持，共享只读索引和无持久状态的图／客户端，不同时写文件。软件报告results/fdarxbench_label_question_workers_validation_02.json覆盖原业务体AST保持、乱序完成但有序输出、窗口上限、关闭与异常传播、11题串并行结果和39调用成本相同、实际CLI透传与4个固定后端并发；全部使用非医疗固定响应，未调用API，不能据此报告实际加速比或质量结论。两组共享机器／API，提速须看本轮实测，不能把请求并发等同GPU batch_size。
+
+先核对[Adaptive-rag固定版本的SelfRAGLoop](https://github.com/JEen-wang/Adaptive-rag/blob/2a12a62382a8c3ec033fa9a5b19b9b23b8780ab8/app/retrieval/self_rag.py)：已有检索、评估、缺口改写及轮次上限；其评估异常fallback以bool(chunks)当充分性，不照搬。项目自己的EvidenceRetrievalState、retrieve／review／rewrite三个节点、RRF与有限图已经实现，本轮复用该图，不另造Agent框架或复制第三方源码。[FDARxBench固定版本](https://github.com/xiongbetty/FDARxBench/tree/benchmark)及本地原生prepare_retrieval_corpus.py将候选库限定为题目set_id，不能为refusal题跨产品找答案。[LangGraph Graph API](https://docs.langchain.com/oss/python/langgraph/graph-api)允许节点返回局部更新，默认覆盖字段；继续沿用既有history+新项的方式，不改用列表reducer后再次手动累积。
+
+数据和模型均保持：同完整dev3696、给定set_id范围、k10、RRF60、最终上下文最多10段，Flash负责运行时评估／查询生成／最终回答，V4 Pro仅生成后的离线参考判分。初查只用原query，补查始终携带相同query_id，由入口映射到原set_id；query_id不拼到检索文本，不送评估／查询生成／最终生成提示词。最多2轮包含初查，缺口不具体、重复查询、无新最终证据ID、失败或预算耗尽均停止取材。候选位置与gold只用于离线评分，不驱动路由。作者位置不是医学充分性真值。
+
+| 原文件／函数 | 助手已准备 | 用户业务待写 |
+| --- | --- | --- |
+| evidence_review.EvidenceRetrievalState | query_id:NotRequired[str]兼容旧状态 | 不另建状态类 |
+| evidence_review.review_evidence | 支持label_qa参数、同来源／无病例追问校验、raw_response诊断 | label_qa中文system_text，复用原schema／模板／调用／解析 |
+| evidence_review.evidence_retrieval_node | pass_query_id=False及参数／题号检查 | True分支调用retrieve_fn(retrieval_query,k,query_id=state["query_id"])，原False调用保持 |
+| evidence_review.build_evidence_retrieval_graph | pass_query_id=False及类型检查 | 转发到已有retrieve_node partial，不新增节点和边 |
+| qa_core.iter_label_answers | 可选evidence_graph／k10／max_retrieval_rounds2及兼容检查 | 每题独立状态、有图／无图取材分支、图轨迹／墙钟与纯检索耗时 |
+
+准备阶段四个新路径曾使用NotImplementedError，防止未接线时静默退回原检索；当前已清除。已有choose_evidence_action／evidence_rewrite_node／rewrite_query业务保持。评估及查询生成新增raw_response只属可诊断输出，API未返回消息时为None，已知失败用量继续保存；旧临床／研究提示与原字段不变。
+
+本任务图负责取材，结束并不直接判为NOT_ANSWERABLE；这与旧选择题generate才调用QA的门控不同。无论图因充分而结束，还是预算／重复／无新增／已记录的评估或查询失败而停止，最终都调用一次现有answer_label_question，只依据最终实际hits决定回答或有效False。评估失败不能改成充分，失败历史与成本保留；程序／数据错误直接抛出。这样不把尚无独立真值的自评充分性当最终任务正确标签，也不伪造一次未发生的问答调用。生成和离线判分函数、提示词及评分规则保持，图的review文本／改写查询不作为最终回答的新事实。
+
+批量图由入口构造一次，索引与两客户端也整批复用。每题初态为既有13键加query_id：query与retrieval_query为原问题，k同参，rounds0，max同参，hits及三history各新[]，两result／action／stop_reason各None。invoke沿用recursion_limit=3*max_retrieval_rounds+1；evidence_latency_ms为整图墙钟，context_latency_ms仅求和retrieval_history中的retrieve_latency_ms，不把评估／改写时间混为检索时间。图模式在原逐题record增加evidence_state及evidence_latency_ms，原无图输出保持。
+
+核心现已完成，助手已在原main_qa／CLI和save_qa_results接本任务图及实际review／rewrite阶段成本；完整运行命令与软件核验见本节开头，不新增根目录脚本。计划下一次完整dev比较最多1轮与2轮，两组均保留同样评估，唯一预算差异是是否允许一次补查；原Top-10／全标签成绩保留参照，不因评估器多调用而默认有收益。报告Accuracy／按任务类别及拒答P/R、双向变化、初查及最终证据变化、实际补查／停止原因、全部阶段调用／known和unknown用量及延迟。没有充分性独立标注，不报告模型自评正确率；留出13511及MIRAGE最终7663保持未评分。
+
+辅助报告results/fdarxbench_label_agent_preparation_01.json为format_contract_ready_business_pending，六项非医疗固定响应检查通过原普通／全标签流程、旧两评估模式消息及既有字段、解析失败诊断／成本、无题号旧图和明确占位。真实API／模型／索引／搜索及.env读取均0。修改前源码和已有无关空白diff保留在本轮source_snapshot，不覆盖上一轮原始运行与验证记录。本阶段仍按实现、完整实验与分析后集中提交。
+
 <a id="fdarxbench-open-qa-contract"></a>
 
 ### 开放式标签问答与判分：整组接口及实现进度

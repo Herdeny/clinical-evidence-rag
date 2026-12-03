@@ -7,6 +7,35 @@ from langchain_core.prompts import ChatPromptTemplate
 from typing import Literal  # 判分等级来自作者公开协议，不能与回答选项混用。
 import pandas as pd  # 开放式批量入口沿用现有问题表。
 
+
+def _iter_ordered_results(items, process_fn, *, max_workers=1):  # 有界调度独立任务，按输入顺序返回，由调用线程统一保存。
+    if type(max_workers) is not int: raise TypeError("max_workers must be an integer")  # 不接受布尔值或字符串充当并发数。
+    if max_workers < 1: raise ValueError("max_workers must be positive")  # 一表示原来的串行处理。
+    if not callable(process_fn): raise TypeError("process_fn must be callable")  # 调度层不解释业务返回值。
+    if max_workers == 1:  # 默认路径直接执行，不创建线程池。
+        for item in items:  # 保持输入的惰性读取。
+            yield process_fn(item)  # 单题异常原样传播。
+        return  # 串行路径处理完毕。
+    from collections import deque  # 保存最多一个并发窗口的任务。
+    from concurrent.futures import ThreadPoolExecutor  # 标准库线程池复用当前同步API调用。
+    iterator = iter(items)  # 不一次性提交全部题目。
+    sentinel = object()  # 区分输入结束与合法的None值。
+    pending = deque()  # 队列次序与输入次序保持一致。
+    executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="label-question")  # 限制同时执行的题目数。
+    try:  # 提前中止时不继续提交剩余题目。
+        for _ in range(max_workers):  # 首批只填充一个窗口。
+            item = next(iterator, sentinel)  # 逐条取得输入。
+            if item is sentinel: break  # 输入少于并发数时不提交空任务。
+            pending.append(executor.submit(process_fn, item))  # 单题内部仍按原有依赖顺序执行。
+        while pending:  # 仅调用线程读取结果，工作线程不写文件。
+            yield pending.popleft().result()  # 即使完成次序不同，输出仍按输入次序；异常不改写。
+            item = next(iterator, sentinel)  # 消费一条结果后才补充下一题。
+            if item is not sentinel: pending.append(executor.submit(process_fn, item))  # 未完成及待消费任务数保持有界。
+    finally:  # 包括消费者关闭生成器或程序异常的情况。
+        for future in pending: future.cancel()  # 取消尚未启动的任务，运行中的调用不能凭空撤销。
+        executor.shutdown(wait=True, cancel_futures=True)  # 回收已启动任务，防止后台继续拉取全部题目。
+
+
 class MultipleChoiceAnswer(BaseModel):
     answer_choice: str = Field(description="选中的选项键，例如 'A'")
     reason: str = Field(min_length=1, description="简短的回答依据")
@@ -496,7 +525,7 @@ def grade_label_answer(query, reference_answer, predicted_answer, *, llm):  # �
     )
 
 
-def iter_label_answers(questions_df, gold_answers, *, llm, judge_llm, context_fn, context_mode="retrieved"):  # 每题先生成，再执行需要的参考答案判分。
+def iter_label_answers(questions_df, gold_answers, *, llm, judge_llm, context_fn, context_mode="retrieved", evidence_graph=None, k=10, max_retrieval_rounds=2, max_workers=1):  # 单题顺序保持，独立题目可由执行层并发调度。
     if not isinstance(questions_df, pd.DataFrame): raise TypeError("questions_df must be a DataFrame")  # 沿用原批量入口的问题表。
     if questions_df.empty: raise ValueError("questions_df is empty")  # 不输出空运行。
     for field in ("id", "task", "query", "set_id", "drug_name"):  # 不需要选项或预先知道问题类别。
@@ -507,21 +536,56 @@ def iter_label_answers(questions_df, gold_answers, *, llm, judge_llm, context_fn
     if not callable(context_fn): raise TypeError("context_fn must be callable")  # 索引或全标签材料在入口统一准备。
     if type(context_mode) is not str: raise TypeError("context_mode must be a string")  # 类型错误与未知模式分开。
     if context_mode not in ("retrieved", "full_label"): raise ValueError("unknown context_mode")  # 两组使用同一批量逻辑。
+    if evidence_graph is not None:  # 原普通检索及全标签路径保持现有行为。
+        if context_mode != "retrieved": raise ValueError("evidence_graph requires retrieved context mode")  # 全标签条件不再执行补查。
+        if not callable(getattr(evidence_graph, "invoke", None)): raise TypeError("evidence_graph must provide a callable invoke")  # 图由入口整批构造。
+        if type(k) is not int or type(max_retrieval_rounds) is not int: raise TypeError("k and max_retrieval_rounds must be integers")  # 不接受布尔值作为预算。
+        if k < 1 or max_retrieval_rounds < 1: raise ValueError("k and max_retrieval_rounds must be positive")  # 初次检索计入总轮数。
     for annotation in gold_answers.values():  # 这里只校验标注结构，不构造生成输入。
         if type(annotation) is not dict: raise TypeError("gold record must be a dictionary")  # 不接受选择题答案键替代标签标注。
         if type(annotation["answer"]) is not str: raise TypeError("reference answer must be a string")  # 保留作者原参考文本。
         if not annotation["answer"].strip(): raise ValueError("reference answer is blank")  # 空参考不能支持判分。
         if annotation["question_type"] not in ("factual", "multihop", "refusal"): raise ValueError("unknown gold question_type")  # 类型不能传给生成端。
     
-    for index, question in questions_df.iterrows():
+    def run_question(question):  # 每次调用使用独立局部变量和图初态，索引及客户端只读共享。
         query_id = question["id"]
         query = question["query"]
         grading_result = None
         grading_latency_ms = None
+        evidence_state = None  # 本题尚无证据图结果。
+        evidence_latency_ms = None  # 本题尚未执行证据图。
         
-        context_start = perf_counter()
-        hits = context_fn(query, query_id=query_id)
-        context_latency_ms = (perf_counter() - context_start) * 1000
+        if evidence_graph is None:
+            context_start = perf_counter()
+            hits = context_fn(query, query_id=query_id)
+            context_latency_ms = (perf_counter() - context_start) * 1000
+        else:
+            initial_state = {
+                "query_id": query_id,  # 当前题号，只用于查找产品范围。
+                "query": query,  # 原问题，供证据评估使用。
+                "retrieval_query": query,  # 初查直接搜索原问题。
+                "k": k,  # 每轮检索及最终上下文的数量上限。
+                "retrieval_rounds": 0,  # 初始尚未检索。
+                "max_retrieval_rounds": max_retrieval_rounds,  # 总轮数上限，包含初查。
+                "hits": [],  # 当前材料为空。
+                "review_result": None,  # 尚无证据评估。
+                "rewrite_result": None,  # 尚无补查查询。
+                "retrieval_history": [],  # 本题独立的检索历史。
+                "review_history": [],  # 本题独立的评估历史。
+                "rewrite_history": [],  # 本题独立的查询生成历史。
+                "action": None,  # 等节点确定下一步。
+                "stop_reason": None,  # 尚未确定结束原因。
+            }
+            evidence_start = perf_counter()  # 开始记录整个证据图的耗时。
+            evidence_state = evidence_graph.invoke(
+                initial_state,  # 传入当前题目的独立状态。
+                config={"recursion_limit": 3 * max_retrieval_rounds + 1},  # 沿用原图的执行步数预算。
+            )
+            evidence_latency_ms = (perf_counter() - evidence_start) * 1000  # 包含评估、改写和检索。
+            hits = evidence_state["hits"]  # 后续回答使用图返回的实际材料。
+            context_latency_ms = sum(
+                item["retrieve_latency_ms"] for item in evidence_state["retrieval_history"]
+            )  # 这里只累计检索时间，不混入模型评估时间。
             
         try:
             qa_start = perf_counter()
@@ -562,4 +626,11 @@ def iter_label_answers(questions_df, gold_answers, *, llm, judge_llm, context_fn
             "grading_result": grading_result,             # 未调用判分时为None。
     }
         
-        yield record
+        if evidence_graph is not None:  # 只有图模式才增加执行轨迹。
+            record["evidence_state"] = evidence_state  # 保存各轮查询、证据、评估和停止原因。
+            record["evidence_latency_ms"] = evidence_latency_ms  # 单独保存整图耗时。
+
+        return record  # 单题只产生一份完整记录，不在工作线程落盘。
+
+    questions = (question for _, question in questions_df.iterrows())  # 依次取得问题，保持原始题号顺序。
+    yield from _iter_ordered_results(questions, run_question, max_workers=max_workers)  # 串行与并行复用同一份单题业务。

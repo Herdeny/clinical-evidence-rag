@@ -93,9 +93,13 @@ def save_qa_results(records, *, score_fn, config, run_name, result_dir):  # 保�
     def summarize(saved):  # 只为已经写入的QA记录生成摘要。
         eval_df, metrics = score_fn(saved)  # 生成结束后使用传入的评分回调汇总结果。
         label_qa = config.get("qa_format") == "label_open_ended"  # 原生开放式问答有独立的生成后判分阶段。
+        label_graph = label_qa and any(record.get("evidence_state") is not None for record in saved)  # 普通标签条件保持原来的两个阶段。
         token_fields = ("input_tokens", "output_tokens", "total_tokens")  # 沿用原有用量汇总口径。
         stage_results = {stage: [] for stage in (("answer", "grading") if label_qa else ("answer", "evidence_review", "query_rewrite"))}  # 只收集当前任务实际发生的阶段。
         measured = {field: [] for field in (("context_latency_ms", "qa_latency_ms", "grading_latency_ms") if label_qa else ("retrieve_latency_ms", "qa_latency_ms", "evidence_latency_ms", "review_latency_ms", "rewrite_elapsed_ms"))}  # 全标签材料取用不冒称检索耗时。
+        if label_graph:  # 评估和改写使用各轮历史，避免只计最后一次调用。
+            stage_results.update(evidence_review=[], query_rewrite=[])  # 与旧图使用相同的阶段名称。
+            measured.update(evidence_latency_ms=[], review_latency_ms=[], rewrite_elapsed_ms=[])  # 整图与内部调用分开记录。
         graph_states = []  # 普通RAG没有证据图状态。
         for record in saved:  # 未作答题和失败题同样保留轨迹与已经发生的成本。
             result = record["result"]  # 最终问答结果可能来自模型，也可能表示未进入问答阶段。
@@ -125,6 +129,8 @@ def save_qa_results(records, *, score_fn, config, run_name, result_dir):  # 保�
             for field in (("context_latency_ms", "qa_latency_ms", "grading_latency_ms") if label_qa else ("retrieve_latency_ms", "qa_latency_ms", "evidence_latency_ms")):
                 if record.get(field) is not None:
                     measured[field].append(record[field])  # 未执行阶段不伪造零耗时。
+            if label_graph and record.get("evidence_latency_ms") is not None:  # 标签图墙钟与检索累计不相加。
+                measured["evidence_latency_ms"].append(record["evidence_latency_ms"])  # 包含检索、评估、查询生成与图开销。
 
         call_results = [result for results in stage_results.values() for result in results]  # 汇总全部真实模型调用。
         call_summaries = {}  # 总体和各阶段使用同一套用量口径。
@@ -153,13 +159,16 @@ def save_qa_results(records, *, score_fn, config, run_name, result_dir):  # 保�
             "count_scope": "query_count counts saved questions; call_count, ok_count and error_count count actual model calls.",
             "usage_scope": "Actual answer and grading calls; includes known failed-call usage; excludes skipped grading and unknown or partial usage." if label_qa else "Actual answer calls and all evidence-review/query-rewrite history entries; includes known failed-call usage; excludes terminal-result copies and unknown or partial usage.",  # 两类任务分别明确成本范围。
         }
+        if label_graph:  # 保留普通标签摘要格式，只在真实使用图时扩展阶段计数。
+            generation.update(evidence_review_call_count=len(stage_results["evidence_review"]), query_rewrite_call_count=len(stage_results["query_rewrite"]))  # 问题数与实际调用数分开。
+            generation["usage_scope"] = "Actual answer and grading calls plus all evidence-review/query-rewrite history entries; includes known failed-call usage; excludes skipped grading, terminal copies and unknown or partial usage."  # 已处理图失败不伪装成零成本。
         scopes = {
             "retrieve_latency_ms": "sum of retrieval calls per question; excludes evidence review, query rewriting and answer generation",
             "qa_latency_ms": "per answer-generation model call; excludes context acquisition and answer grading" if label_qa else "per final answer-generation call; excludes the evidence graph",  # 原生成计时范围保持，标签任务明确排除取材与判分。
             "evidence_latency_ms": "graph.invoke wall time per question; includes retrieval, evidence review, query rewriting and graph overhead",
             "review_latency_ms": "per evidence-review model call",
             "rewrite_elapsed_ms": "per query-rewrite model call",
-            "context_latency_ms": "per context-provider call; source-scoped retrieval or full-label lookup; excludes index construction, answer generation and grading",  # 不将全标签查表标成检索。
+            "context_latency_ms": "sum of actual retrieval calls per label question; excludes evidence review, query rewriting, graph overhead, index construction, answer generation and grading" if label_graph else "per context-provider call; source-scoped retrieval or full-label lookup; excludes index construction, answer generation and grading",  # 不将全标签查表或评估时间标成检索。
             "grading_latency_ms": "per actual answer-grading model call; excludes skipped grading and answer generation",  # 不与生成或取材时间相加。
         }
         latency = {}  # 不把整图耗时与内部阶段耗时相加。
@@ -178,6 +187,8 @@ def save_qa_results(records, *, score_fn, config, run_name, result_dir):  # 保�
                 "final_actions": dict(Counter(state["action"] for state in graph_states)),  # 模型判断及程序路由的最终动作分布。
                 "stop_reasons": dict(Counter(state["stop_reason"] for state in graph_states if state["stop_reason"] is not None)),  # 逐类保留停止原因。
             }
+            if label_graph:  # 已处理评估／改写失败回退到实际材料回答，独立报告图可靠性。
+                summary["evidence_retrieval"]["handled_graph_error_question_count"] = sum(state["stop_reason"] in ("evidence_review_error", "query_rewrite_error") for state in graph_states)  # 不混入回答及离线判分的技术错误数。
         return summary  # 将原QA摘要交给共同保存流程。
     return _save_streamed_results(records, summarize_fn=summarize, config=config, run_name=run_name, result_dir=result_dir)  # 复用逐题写入与运行状态管理。
 

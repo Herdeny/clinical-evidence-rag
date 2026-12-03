@@ -69,6 +69,7 @@ def rewrite_query(query, *, llm, missing_evidence=None):  # 生成普通改写�
         "reason": None,
         "usage_metadata": raw_response.usage_metadata,
         "response_metadata": raw_response.response_metadata,
+        "raw_response": raw_response.model_dump(mode="json") if raw_response is not None else None,  # 保存原始工具参数，供解析失败后回查。
         "error": None
     }
     
@@ -113,7 +114,8 @@ def rewrite_queries(queries_df, *, llm):
                 "changed": None,
                 "reason": None,
                 "usage_metadata": None,
-                "response_metadata": None
+                "response_metadata": None,
+                "raw_response": None,  # 接口未返回消息时不编造原始内容。
             }
         
         time_2 = perf_counter()

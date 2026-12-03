@@ -256,8 +256,11 @@ def main_qa(config_dir, benchmark_path,
             mode, task=None, limit=None, run_name=None, retrieve_fn=None, retrieval_config=None, k=32,
             method="bm25", evidence_path=None, cache_dir=None, embedding_model="bge_small",
             index_path=None, agentic_retrieval=False, max_retrieval_rounds=2, review_task="clinical_decision",
-            dataset_format="beir", data_dir=None, split="dev", split_manifest=None, context_mode=None, judge_model_name="deepseek_v4_pro"):
+            dataset_format="beir", data_dir=None, split="dev", split_manifest=None, context_mode=None, judge_model_name="deepseek_v4_pro", max_workers=1):
     if dataset_format not in ("beir", "fdarxbench"): raise ValueError("unknown dataset_format")  # 数据协议由调用方显式选择。
+    if type(max_workers) is not int: raise TypeError("max_workers must be an integer")  # 并发参数在加载数据或创建客户端前检查。
+    if max_workers < 1: raise ValueError("max_workers must be positive")  # 默认一题串行。
+    if dataset_format != "fdarxbench" and max_workers != 1: raise ValueError("question workers currently require FDARxBench label QA")  # 不静默忽略旧选择题分支尚未接入的参数。
     if dataset_format == "fdarxbench":  # 原生开放式问答不经过选择题读取或选项构造。
         from tqdm import tqdm  # 逐题显示真实生成及条件判分的进度。
         if benchmark_path is not None: raise ValueError("FDARxBench uses data_dir and split_manifest, not benchmark_path")  # 原生文件不冒充MIRAGE题库。
@@ -267,7 +270,13 @@ def main_qa(config_dir, benchmark_path,
         if task not in (None, "fdarxbench"): raise ValueError("FDARxBench has no multiple-choice subtask")  # 标准factual等类别不用于筛选生成输入。
         if method != "bm25": raise ValueError("FDARxBench currently supports source-scoped bm25")  # 不记录尚未实现的检索方法。
         if retrieve_fn is not None or retrieval_config is not None or evidence_path is not None or index_path is not None: raise ValueError("FDARxBench uses its native label corpus and context provider")  # 防止混入其他语料或无范围回调。
-        if agentic_retrieval or review_task != "clinical_decision": raise ValueError("FDARxBench agentic retrieval is not implemented")  # 不复用研究选择题图的判断条件。
+        if type(agentic_retrieval) is not bool: raise TypeError("agentic_retrieval must be a boolean")  # 不用字符串或整数表示是否启用图。
+        if agentic_retrieval:  # 说明书图只管理给定产品范围内的取材。
+            if context_mode != "retrieved": raise ValueError("label agentic retrieval requires retrieved context mode")  # 全标签不再执行补查。
+            if review_task != "label_qa": raise ValueError("label agentic retrieval requires review_task label_qa")  # 不套用临床病例或论文评估标准。
+            if type(max_retrieval_rounds) is not int: raise TypeError("max_retrieval_rounds must be an integer")  # 初查计入总预算。
+            if max_retrieval_rounds < 1: raise ValueError("max_retrieval_rounds must be positive")  # 允许一轮对照。
+        elif review_task != "clinical_decision": raise ValueError("nondefault review_task requires agentic retrieval")  # 普通标签条件不运行证据评估。
         if context_mode == "retrieved":  # 全标签模式不使用检索条数。
             if type(k) is not int: raise TypeError("k must be an integer")  # 不接受布尔值充当预算。
             if k < 1: raise ValueError("k must be positive")  # 保持与现有检索接口一致。
@@ -277,6 +286,7 @@ def main_qa(config_dir, benchmark_path,
         root = Path(__file__).resolve().parent  # 输出和环境位置沿用项目约定。
         config_dir = Path(config_dir).resolve()  # 两个模型共用用户指定的配置目录。
         context_name = "bm25_retrieved" if context_mode == "retrieved" else "full_label"  # 全标签条件不在名称中声称执行了BM25。
+        if agentic_retrieval: context_name = f"bm25_agentic_r{max_retrieval_rounds}"  # 默认名称区分图预算和已完成的普通检索结果。
         run_name = run_name if run_name else f"fdarxbench_{context_name}_{split}_{model_name}"  # 显式名称优先，默认不添加时间戳。
         check_output_paths(root / "results", (run_name,))  # 在读数据、构建索引或创建客户端前检查输出。
         print("读取固定说明书、问题和划分清单。", flush=True)  # 显示数据准备进度。
@@ -289,27 +299,36 @@ def main_qa(config_dir, benchmark_path,
         if context_mode == "retrieved":  # 每个来源使用自己的BM25统计。
             print(f"构建{len(labels)}份来源内BM25索引，共{len(corpus_df)}段；每题取Top-{k}。", flush=True)  # 建索引时间不计入逐题取材。
             indexes = build_bm25_by_source(corpus_df, **bm25_params)  # 复用已完成的检索构建函数。
+            def retrieve_for_query(query, count, *, query_id):  # 普通检索和图共用同一题号到来源的映射。
+                return retrieve_bm25_by_source(query, count, source_id=source_by_query[query_id], indexes=indexes)  # 查询改变不改变产品身份。
             def context_fn(query, *, query_id):  # 为生成器绑定题目公开的标签范围。
-                return retrieve_bm25_by_source(query, k, source_id=source_by_query[query_id], indexes=indexes)  # 不用作者context或gold选段落。
+                return retrieve_for_query(query, k, query_id=query_id)  # 不用作者context或gold选段落。
         else:  # 全标签条件仅准备原段落映射，不构建或搜索索引。
             contexts = {source_id: group.to_dict(orient="records") for source_id, group in corpus_df.groupby("source_id", sort=False)}  # 保留全部非空原段落及顺序／定位。
             def context_fn(query, *, query_id):  # 两组共用同一回调接口，query仍由生成器原样传入。
                 return contexts[source_by_query[query_id]]  # 不按K或字符数静默截断。
         llm, llm_config = build_llm(config_dir, model_name, env_path=root / ".env")  # 每批只构造一个生成客户端。
         judge_llm, judge_config = build_llm(config_dir, judge_model_name, env_path=root / ".env")  # 独立判分模型只供生成后评测。
+        evidence_graph = None  # 普通Top-K及全标签不构造图。
+        if agentic_retrieval:  # 节点、索引及运行时客户端均整批复用。
+            evidence_graph = build_evidence_retrieval_graph(retrieve_fn=retrieve_for_query, llm=llm, rrf_constant=60, review_task="label_qa", pass_query_id=True)  # 图状态携带题号，检索文本仍是原问题或缺口查询。
+        source_files = ("benchmark_data.py", "qa_core.py", "benchmark_eval.py", "run_benchmark_eval.py", "retrieval_results_io.py", "retrieve_bm25.py")  # 所有标签条件共用的运行模块。
+        if agentic_retrieval: source_files += ("evidence_review.py", "query_rewrite.py", "retrieve_rrf.py")  # 补充影响评估、查询和最终排名的实际源码。
         config = {  # 固定数据、两种材料条件、生成与判分配置及实际源码身份。
             **data_config, **llm_config, "dataset_name": "FDARxBench", "dataset_format": dataset_format, "qa_format": "label_open_ended",  # 原生开放式结果不按选择题解释。
             "mode": mode, "context_mode": context_mode, "context_truncation": "none",  # 材料缺失与全标签缺答案分开解释。
             "task": "fdarxbench", "limit": limit, "available_count": available_count, "selected_count": len(questions_df),  # 不按生成成功与否改分母。
+            "max_workers": max_workers, "result_order": "input", "worker_queue_capacity": max_workers,  # 题内顺序不变，由主线程按输入顺序保存。
             "query_subset_ids": questions_df["id"].tolist(), "evidence_count": len(corpus_df),  # 保留实际顺序与完整候选规模。
             "k": k if context_mode == "retrieved" else None, "retrieval_method": "bm25" if context_mode == "retrieved" else None,  # 全标签取用不伪装成检索。
             "retrieval_scope": "question.set_id only; independent BM25 statistics per source" if context_mode == "retrieved" else "all nonempty author chunks of question.set_id in original order",  # 两组产品范围相同。
             "bm25": {"model_name": "rank_bm25.BM25Okapi", "device": "cpu", "query_prefix": "", **bm25_params} if context_mode == "retrieved" else None,  # 全标签不记录虚假的索引参数。
             "grading": {"model_name": judge_model_name, **judge_config, "rubric": "author A/B/C meanings with Chinese structured prompt", "call_scope": "successful answerable responses on non-refusal gold questions only"},  # 生成模型不接收参考答案或标准类别。
+            "evidence_retrieval": {"enabled": agentic_retrieval, "review_task": "label_qa" if agentic_retrieval else None, "max_retrieval_rounds": max_retrieval_rounds if agentic_retrieval else None, "rrf_constant": 60 if agentic_retrieval else None, "pass_query_id": True if agentic_retrieval else None, "role": "context_acquisition_only" if agentic_retrieval else None, "answer_policy": "generate once from final actual hits after handled graph stops; do not reclassify a failed review as sufficient; programming/data errors propagate" if agentic_retrieval else None},  # 自评只控制是否补查，最终合法拒答仍由回答函数决定。
             "evaluation_scope": "all selected questions; technical failures score zero; valid refusal is not a technical error; project split and prompts are not an exact paper-condition reproduction",  # 明确自动判分边界。
-            "source_sha256": {filename: hashlib.sha256((root / filename).read_bytes()).hexdigest() for filename in ("benchmark_data.py", "qa_core.py", "benchmark_eval.py", "run_benchmark_eval.py", "retrieval_results_io.py", "retrieve_bm25.py")},  # 绑定本轮实际运行模块。
+            "source_sha256": {filename: hashlib.sha256((root / filename).read_bytes()).hexdigest() for filename in source_files},  # 绑定本轮实际运行模块。
         }  # 不保存客户端、密钥或生成前参考答案。
-        records = iter_label_answers(questions_df, gold_answers, llm=llm, judge_llm=judge_llm, context_fn=context_fn, context_mode=context_mode)  # 调用用户完成的逐题生成及条件判分流程。
+        records = iter_label_answers(questions_df, gold_answers, llm=llm, judge_llm=judge_llm, context_fn=context_fn, context_mode=context_mode, evidence_graph=evidence_graph, k=k, max_retrieval_rounds=max_retrieval_rounds, max_workers=max_workers)  # 调度层复用原单题取材、生成及判分流程。
         score_fn = partial(evaluate_label_answers, questions_df, gold_answers)  # 生成完成后按题号关联参考标注。
         print(f"执行{split}全部选中的{len(questions_df)}道说明书问答，context_mode={context_mode}。", flush=True)  # 正式对照包含764道拒答题。
         return save_qa_results(tqdm(records, total=len(questions_df), desc="说明书问答", unit="题"), score_fn=score_fn, config=config, run_name=run_name, result_dir=root / "results")  # 共用流式落盘和逐阶段调用成本。
@@ -639,6 +658,7 @@ if __name__ == "__main__":
     parser.add_argument("--context-mode", choices=["retrieved", "full_label"], default=None, help="在FDARxBench中启用开放式问答，选择检索段落或全部非空说明书段落")  # 不传时保留原检索评测。
     parser.add_argument("--task", default=None) # 选择子任务，例如 pubmedqa, 默认读取全部任务
     parser.add_argument("--limit", type=int, default=None) # 可选题数上限，默认处理全部选中题目
+    parser.add_argument("--workers", type=int, default=1, help="每组同时处理的题目数，默认1；当前用于原生说明书QA")  # 不改变单题内的检索／评估／回答顺序。
     parser.add_argument("--mode", choices=["closed_book", "rag"], default="closed_book")
     
     parser.add_argument("--evidences", type=Path, default=None)  # 指定RAG实际检索的证据文件。
@@ -646,10 +666,13 @@ if __name__ == "__main__":
     parser.add_argument("--index", type=Path, default=None)
     parser.add_argument("--agentic-retrieval", action="store_true", default=False, help="在RAG问答中启用证据评估和有限补查")  # 不传时保持原单次检索。
     parser.add_argument("--max-retrieval-rounds", type=int, default=2, help="证据图允许的总检索轮数，包含初查，默认2")  # 只在启用证据图时使用。
-    parser.add_argument("--review-task", choices=["clinical_decision", "research_qa"], default="clinical_decision", help="证据评估目标：临床决策或文献研究问答")  # 与选择题库子任务的--task分开。
+    parser.add_argument("--review-task", choices=["clinical_decision", "research_qa", "label_qa"], default="clinical_decision", help="证据评估目标：临床决策、文献研究或说明书问答")  # 与选择题库子任务的--task分开。
     
                             
     args = parser.parse_args()
+    if args.workers < 1: parser.error("--workers must be positive")  # 在任何输出或客户端构造前拒绝无效并发数。
+    if args.workers != 1 and not (args.dataset_format == "fdarxbench" and args.context_mode is not None and args.answer_results is None):
+        parser.error("--workers currently requires FDARxBench label QA")  # 不将参数静默套入其他评测分支。
     if args.context_mode is not None and args.dataset_format != "fdarxbench":  # 原选择题不使用原生说明书材料模式。
         parser.error("--context-mode requires --dataset-format fdarxbench")  # 在读取数据或构造客户端前拒绝冲突。
     if args.dataset_format != "beir" or args.split_manifest is not None:  # 原生检索及问答共用明确的数据和划分参数。
@@ -659,8 +682,13 @@ if __name__ == "__main__":
             parser.error("FDARxBench requires --dataset-format fdarxbench and --split-manifest")  # 两个参数共同明确原件与划分。
     if args.review_task == "research_qa" and not args.agentic_retrieval:
         parser.error("--review-task research_qa requires --agentic-retrieval")  # 避免非默认评估目标被静默忽略。
-    if args.agentic_retrieval and (args.benchmark is None or args.answer_results is not None or args.mode != "rag"):
-        parser.error("--agentic-retrieval requires --benchmark and --mode rag, without --answer-results")  # 在创建客户端或加载索引前拒绝分支冲突。
+    native_label_graph = args.dataset_format == "fdarxbench" and args.context_mode == "retrieved"  # 原生标签图不使用选择题benchmark路径。
+    if args.review_task == "label_qa" and not (args.agentic_retrieval and native_label_graph):
+        parser.error("--review-task label_qa requires FDARxBench retrieved context and --agentic-retrieval")  # 标签标准仅用于实际启用的标签图。
+    if args.agentic_retrieval and (not (args.benchmark is not None or native_label_graph) or args.answer_results is not None or args.mode != "rag"):
+        parser.error("--agentic-retrieval requires rag mode and either --benchmark or FDARxBench retrieved context, without --answer-results")  # 在创建客户端或加载索引前拒绝分支冲突。
+    if args.agentic_retrieval and native_label_graph and args.review_task != "label_qa":
+        parser.error("FDARxBench agentic retrieval requires --review-task label_qa")  # 不将默认临床提示静默用于说明书。
     if not args.use_feedback and args.review_results is None:  # 关闭反馈只对复用旧审查的修订分支有意义。
         parser.error("--no-revision-feedback requires --review-results")  # 在构造客户端或创建输出前拒绝无效参数组合。
     if args.review_results is not None and (args.answer_results is None or args.benchmark is None):  # 修订使用原回答、旧审查和公开评分题库三份输入。
@@ -695,6 +723,8 @@ if __name__ == "__main__":
             config_dir, None, model_name=model_name, mode=mode, task=task, limit=limit, run_name=run_name,  # 不伪造选择题benchmark路径。
             method=method, evidence_path=args.evidences, index_path=index_path, k=args.k,  # 原生分支会检查其他语料入口冲突。
             agentic_retrieval=args.agentic_retrieval, review_task=args.review_task,  # 不把旧证据图静默套入标签任务。
+            max_retrieval_rounds=args.max_retrieval_rounds,  # 一轮对照与两轮补查使用同一个入口。
+            max_workers=args.workers,  # 两个实验进程分别限制自己的题目并发数。
             dataset_format=args.dataset_format, data_dir=data_dir, split=split, split_manifest=args.split_manifest,  # 绑定固定作者原件与项目划分。
             context_mode=args.context_mode, judge_model_name=args.judge_model_name,  # 两组分别记录材料方式与独立判分模型。
         )  # 实际调用仅在保存器消费生成器时发生。
