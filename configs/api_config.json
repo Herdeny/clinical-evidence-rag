@@ -1,0 +1,11 @@
+{
+  "corpus_id": "nfcorpus",
+  "corpus_path": "data/external/nfcorpus/prepared/nfcorpus/corpus.jsonl",
+  "corpus_format": "beir",
+  "method": "dense",
+  "embedding_model": "qwen3_8b",
+  "dense_backend": "qdrant",
+  "completed_cache_path": "cache/embeddings/f57e042cca31d1d4e4fcc61d84d576d2b6ad4b247c7490d03188c16144fd54c1",
+  "collection_name": "nfcorpus_qwen3_8b",
+  "max_concurrent_searches": 1
+}

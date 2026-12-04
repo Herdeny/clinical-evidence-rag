@@ -123,6 +123,40 @@ def load_fdarxbench_split(data_dir, split_manifest, *, split="dev"):  # 检索�
     }  # 不将标准答案放进模型配置或上下文提供器。
     return labels, corpus_df, selected_questions, selected_gold, data_config  # 两种评测入口共用相同选择结果。
 
+def load_retrieval_corpus(corpus_path, *, corpus_format="beir"):
+    """只读取检索正文及来源字段，不读取题目、选项或标准答案。"""
+    corpus_path = Path(corpus_path)  # 保留调用方指定文件的逻辑位置。
+    if corpus_format not in ("beir", "evidence"):
+        raise ValueError("Unknown retrieval corpus format")  # 两种输入都转换为同一证据表接口。
+    if not corpus_path.is_file():
+        raise FileNotFoundError(corpus_path)  # 缺失原件不能被当成空库。
+    corpus_df = pd.read_json(corpus_path, lines=True, dtype=False)  # 保留原ID和正文类型。
+    if corpus_format == "beir":  # 与既有NFCorpus拼接及定位规则一致。
+        corpus_df.rename(columns={"_id": "id", "text": "body"}, inplace=True)  # 原正文仍单独保留。
+        if corpus_df["id"].duplicated().any():
+            raise ValueError("Duplicate document IDs in corpus")  # 不合并不同记录或覆盖重复ID。
+        corpus_df["text"] = (corpus_df["title"].fillna("") + " " + corpus_df["body"].fillna("")).str.strip()  # 保持原文档向量输入。
+        if any(corpus_df["body"].isna() | corpus_df["body"].str.strip().eq("")):
+            raise ValueError("body is empty in corpus")  # 保持原BEIR读取边界。
+        corpus_df["source_id"] = corpus_df["id"]  # 不把MED编号猜成PMID。
+        corpus_df["locator"] = [{"dataset": corpus_path.parent.name, "document_id": identifier} for identifier in corpus_df["id"]]  # 与原定位对象逐项一致。
+    else:  # 规范证据JSONL已经带有真实来源和定位。
+        required = {"id", "text", "source_id", "locator"}  # 不从题目或标签中补造来源。
+        if required - set(corpus_df.columns) or corpus_df.empty:
+            raise ValueError("Evidence corpus requires nonempty id/text/source_id/locator rows")
+        if corpus_df["id"].duplicated().any():
+            raise ValueError("Duplicate evidence IDs")  # 保留可唯一回查的业务身份。
+        for row in corpus_df.to_dict(orient="records"):
+            for field in ("id", "text", "source_id"):
+                if not isinstance(row[field], str):
+                    raise TypeError(f"Evidence {field} must be a string")
+                if not row[field].strip():
+                    raise ValueError(f"Evidence {field} must not be blank")
+            if not isinstance(row["locator"], (str, dict)):
+                raise TypeError("Evidence locator must be a string or dictionary")
+    return corpus_df  # 调用方只取得可检索内容。
+
+
 def load_beir_dataset(data_dir, *, split="dev"):    
     data_dir_path = Path(data_dir).resolve()
     qrels_dir_path = data_dir_path / "qrels" / f"{split}.tsv"
@@ -138,31 +172,8 @@ def load_beir_dataset(data_dir, *, split="dev"):
     if not queries_path.is_file():
         raise FileNotFoundError(f"{queries_path} is not exists")
     
-    corpus_df = pd.read_json(corpus_path, lines=True, dtype=False) # dtype 的作用？ # dtype表示 df 是否会自动识别数据类型，比如 “001” 会被自动转换为 1
-    corpus_df.rename(columns={"_id": "id", "text": "body"}, inplace=True) # inplace 属性表示是否修改原 DataFrame
-    
-    if corpus_df["id"].duplicated().any():
-        raise ValueError("document_id cuplicated in corpus")
-    
-    corpus_df["text"] = (
-        corpus_df["title"].fillna("") # 用空字符串填补空缺值
-        + " " + 
-        corpus_df["body"].fillna("")
-        ).str.strip() # .str 表示对一列中的字符串逐个操作，.strip() 用于去除首尾空白，包括空格、\n、\t 等
-    
-    if any(corpus_df["body"].isna() | corpus_df["body"].str.strip().eq("")):
-        raise ValueError(f"body is empty in corpus")
-    
-    corpus_df["source_id"] = corpus_df["id"]
-    corpus_df["locator"] = [
-        {
-        "dataset": data_dir_path.name,
-        "document_id": id 
-    }
-        for id in corpus_df["id"]
-        ]
-    
-    
+    corpus_df = load_retrieval_corpus(corpus_path, corpus_format="beir")  # 与在线服务共用正文读取，题目与标注仍由本函数独立读取。
+
     qrels_df = pd.read_csv(
         qrels_dir_path,
         sep='\t',

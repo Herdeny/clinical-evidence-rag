@@ -1,16 +1,31 @@
 # 项目背景、进度与后续任务交接
 
-最后核对：2026-12-04。本文用于在后续对话、上下文压缩或换助手时恢复项目。内容依据用户的项目要求、当前代码、保存的输出及结果文件整理。该日期是交接更新日，不覆盖来源此前的核验日期。
+最后核对：2026-12-05。本文用于在后续对话、上下文压缩或换助手时恢复项目。内容依据用户的项目要求、当前代码、保存的输出及结果文件整理。该日期是交接更新日，不覆盖来源此前的核验日期。
 
 **接手时先读本文件，再检查当前代码和用户最新提交的输出。不要把规划当成实现，不要从 B0 重新教起。用户后续明确指令优先于本文，代码与输出的变化需要及时更新到本文。**
 
 ## 1. 当前应从哪里继续
 
+**当前完成：第一批FastAPI检索接口已由用户真实运行并通过。** retrieval_api_smoke_01共9请求：health／ready正常、Top3检索、MED-10精确来源过滤、缺失来源空结果、空白问题／布尔K／K>100均422、错误后再次检索正常。原件3,633条，真实Qwen3-Embedding-8B／Qdrant，日志仅1次模型初始化，0 LLM调用。原始响应SHA=fba5ed6ce0450093e2e48bbb63b681b565c11f1a3519bf48915095bdaf7d19a4。用户完成的search_evidence和search主体不再列待写，不重跑本轮或324题。
+
+**独立复核与交付。** results/retrieval_api_smoke_01_acceptance.json为accepted：固定18项源码／配置／正文／缓存／执行配套SHA全部一致，9条HTTP响应及trace与服务日志逐项对应，全部命中原文／来源／定位回查公开原件，过滤及空结果通过。第一次查询228.75ms、错误后29.03ms，仅两次观测，包含查询编码，不报服务延迟基准。复核时服务尚无Application shutdown complete，资源文件为空；没有冒充真实退出／关闭测量。正常关闭由用户终端Ctrl+C执行，不改运行中的启动器。原preparation为历史prepared_not_executed、run为启动动作，真实完成由validation及acceptance证明；不得回写这些原始产物。助手新模型／Qdrant／LLM调用0，未重启服务。本阶段集中提交同步，提交状态以实际Git及acceptance.git_delivery为准。
+
+**阶段职责与下一步。** 原CLI共用retrieval_service的_build_dense_backends／build_retriever，load_retrieval_corpus只读正文；用户完成来源过滤／搜索计时和HTTP响应，助手完成配置／schema／资源／日志／错误协议。前序离线检查results/service_layer_software_validation_01.json为passed，模拟装配及关闭均一次，不能当真实退出证据。README已补实际HTTP用法和检索接口范围，服务尚未串联医学QA或报告。下一阶段沿已有问答／证据图逐步接服务接口，再接报告、SQLite与应用Docker；新大模块仍先研究。不得跳过最终MIRAGE7,663题或把接口验收称医学效果，核心继续用户写、真实运行继续用户执行、按完整阶段集中同步。
+
+**本轮已实现的配套和依据。** 原run_benchmark_eval的_build_dense_backends／build_retriever移到retrieval_service，函数AST与已实测快照完全相同，CLI仍导入同一名称并在运行指纹中补新模块；没有兼容别名或算法变化。benchmark_data新增load_retrieval_corpus(path,corpus_format='beir'|'evidence')，原load_beir_dataset共用正文读取、继续独立读取题目与qrels；真实3633正文／324题及qrels逐值一致，独立正文目录没有queries/qrels也能读取。API默认复用既有NFCorpus／Qwen8B／Qdrant／旧完整文档缓存。数据范围明确，不把该接口称为临床结论或医学适用性判断。
+
+**HTTP与资源配套。** GET /api/v1/health仅返回存活，GET /api/v1/ready核实际依赖／索引身份／数量；POST /api/v1/search接query、k（默认5，1～100）、可选source_id。严格请求／响应schema、错误码／trace头、非正文请求日志、lifespan单次装配／退出关闭、并发资源满返回503已准备。query保留原文，只有实际token长度核对按现有LangChain换行与prompt规则计算；超模型上限返回422而不默默截断。只有当前真正支持来源过滤的dense+qdrant允许source_id，其他配置显式拒绝，不静默忽略。CLI采用--config／--host／--port，默认单进程，API配置不暴露给HTTP请求改变。
+
+**实际离线核对与未完成。** 参考固定Adaptive-rag实际app/main.py、services/container.py、routes/health.py、routes/chat.py和MIT LICENSE已只读取回并核SHA；GitHub树API403但固定raw文件成功。参考应用工厂／lifespan／服务装配方式，不复制第三方源码；FastAPI官方events／async文档核模型共享与同步路由线程池。记录results/service_layer_research_01.json和本地reference原件。results/service_layer_preparation_01.json为helpers_checked_business_not_implemented：构造函数AST、真实正文读取一致性、无标注文件依赖、规范证据格式、四份源码语法、CLI帮助、factory/OpenAPI不加载重资源、模拟资源生命周期／422／token上限／不支持过滤／忙碌／依赖就绪／trace／关闭均通过；真实模型、Qdrant操作、LLM、安装、API服务启动均0。默认工具边界会令最小未改FastAPI TestClient跨线程等待，允许的执行边界下最小和完整检查通过，未为此修改业务或升级库，不将工具限制列作应用缺陷。
+
+**后续接口规划保持。** 第一批先完成上述检索接口；证据图与开放式回答、报告上传／字段到证据的连接、SQLite运行记录、应用Docker随后复用同一服务层。最终MIRAGE7,663题仍须完成，不通过服务化替代正式效果评测。新主题／数据／大模块仍先研究来源与使用条件。下面是已完成Qdrant及此前阶段的历史依据。
+
+
 **当前环境已就绪，不再重跑安装或启动。** 2026-12-04用户终端初次环境核对返回status=ready，client1.20.0／server1.20.3，地址http://127.0.0.1:6333，当时collection_names=[]；327个原有包版本未变，新增qdrant-client1.20.0、portalocker4.4.2、h2 4.4.1、hpack4.2.0及hyperframe6.1.0。真实镜像ID与RepoDigests均为sha256:688a2aad51c5d5321b475f797ba54d706c712988b80a20d4a56bc70b321f3649。完整用户输出从追加日志提取至results/qdrant_environment_setup_01_service.json；此前无镜像摘要的助手只读记录已保存在_source_snapshot/service_before_user_confirmation.json，未伪造Docker权限或覆盖原日志。
 
 **辅助启动器末尾错误已单列。** 完整ready JSON之后出现Bash第99行括号语法错误。当前脚本bash -n与两个内嵌Python编译均通过；日志对应缺少新进度提示的旧脚本。助手曾在用户命令未结束时修改同一路径，这与Bash继续读取变更内容后把Python当Shell解析的现象吻合；未采集运行时读取偏移，因此作为很可能原因记录，不声称已复现精确过程。不要再修改仍在运行的启动器，不以该尾部错误否定此前服务成功；无需用户重跑setup、重新拉镜像或重装依赖。recovery_02.json与preparation.json明确区分服务ready和脚本末尾失败，本阶段未提交。
 
-**当前任务：Qdrant阶段已完成全部约定验收，集中收尾同步。** 用户完成nfcorpus_dense_qwen3_8b_backend_comparison_dev_01，不要再发同一324题运行命令。3,633条文档向量已实际写入nfcorpus_qwen3_8b，reused=false，Dot／exact；两组均324唯一题、每题100候选。原九份产物及准备回执保留，results/nfcorpus_dense_qwen3_8b_backend_comparison_dev_01_validation.json为passed_with_documented_ties：20项源码／配置／公开输入摘要一致，原run重算和逐题指标全部通过，原结果没有修改。整个程序28.55秒／退出0，本轮助手新模型／API／服务操作0。本阶段按一次集中同步收尾，实际提交号和同步状态以Git及results/qdrant_phase_acceptance_01.json为准，不重复提交小步骤。
+**已完成的Qdrant阶段：全部约定验收及集中同步。** 用户完成nfcorpus_dense_qwen3_8b_backend_comparison_dev_01，不要再发同一324题运行命令。3,633条文档向量已实际写入nfcorpus_qwen3_8b，reused=false，Dot／exact；两组均324唯一题、每题100候选。原九份产物及准备回执保留，results/nfcorpus_dense_qwen3_8b_backend_comparison_dev_01_validation.json为passed_with_documented_ties：20项源码／配置／公开输入摘要一致，原run重算和逐题指标全部通过，原结果没有修改。整个程序28.55秒／退出0，本轮助手新模型／API／服务操作0。本阶段按一次集中同步收尾，实际提交号和同步状态以Git及results/qdrant_phase_acceptance_01.json为准，不重复提交小步骤。
 
 **真实质量与并列差异。** NumPy和Qdrant的nDCG@10=0.3934746180426418、Recall@10=0.194103017931939、nDCG@100=0.37174494808963277、Recall@100=0.40135601368915186；每题四项指标也完全一致。Top10同ID顺序298／324、同集合322／324；Top100同顺序157／324、同集合320／324。现有官方语料含40对不同ID但同正文记录，矩阵有3,593个唯一向量；全部40组均同正文同向量。Top10的54个、Top100的462个ID位置差异全部落在相同向量上，两组每题的有序向量序列324／324一致。Top10的2题和Top100的4题边界替换在本次qrels下均无正例贡献；未判定文档不等于医学不相关。最大共同文档分数差1.4665264691515745e-7，全部满足记录的数值诊断阈值。保留官方ID／qrels和原始排序，不通过去重、改分或补排序强行一致。
 

@@ -1,5 +1,9 @@
 # 现在应该看哪些文件
 
+**当前服务化成果：真实检索HTTP验收已通过。** 用户完成retrieval_service.search_evidence和api.create_app内search；CLI共用资源构造，api.py提供schema／lifespan／健康／就绪／搜索，configs/api_config.json复用NFCorpus／Qwen8B／Qdrant及完整文档向量缓存。用户执行retrieval_api_smoke_01的9请求全部符合约定；18项固定文件、原文来源定位、trace日志及单次模型初始化均核对，0 LLM调用。验收results/retrieval_api_smoke_01_acceptance.json为accepted，原始validation／responses／logs保留；没有重新加载模型或重跑benchmark。README已补启动／调用和实际能力边界，本阶段集中同步。
+
+复核时真实服务尚未退出、资源统计未写完，用户可在启动终端Ctrl+C关闭；只把先前离线模拟的生命周期关闭称已测。下一阶段沿现有业务接医学QA／证据图及后续报告接口，SQLite／完整应用Docker／最终MIRAGE仍未完成。软件接线报告service_layer_software_validation_01.json、参考研究service_layer_research_01.json和历史准备态保留。下面Qdrant阶段已fed01f9同步，不重跑。
+
 **当前：Qdrant迁移与存储功能均已实际验收，阶段集中收尾。** `nfcorpus_dense_qwen3_8b_backend_comparison_dev_01`两组四项指标及逐题指标一致。Top10同序298／324、Top100同序157／324；全部差异都是官方同正文同向量记录的不同ID互换，有序向量序列324／324一致。40对重复正文、4题Top100边界替换和最大分差1.47e-7已保存至_validation.json并增补原工程记录，不改语料或评分。NumPy／Qdrant检索均值21.7472／7.5398ms，须同时说明预编码、原NumPy的FP64提升及单次固定顺序限制。
 
 **存储功能真实通过。** nfcorpus_qdrant_storage_checks_01在用户实际重启项目容器前后，由两个独立进程完整核对3,633点UUID／全部payload／FP32向量，内容摘要相同；两次prepare_qdrant_index直接复用，不进入写分支。source_id正例过滤及缺失来源空结果均通过，0模型调用／0索引写入。原阶段文件SHA已核对，不重复运行。综合回执results/qdrant_phase_acceptance_01.json引用两组实测，原快照／结果保留；收尾注释与空白不改变五份执行源码AST。按整阶段集中同步，不包含无关删除或草稿，后续进入统一应用入口与服务化的接口核查。
@@ -146,7 +150,9 @@ PubMedQA开发池已由用户亲自准备并通过实际核查：固定原作者
 
 | 根目录文件 | 职责 | 代码来源 |
 | --- | --- | --- |
-| retrieve_core.py | NumPy点积Top-K与Qdrant查询，统一返回原证据ID、正文和定位；数据库实测待运行 | 用户核心；助手格式检查 |
+| retrieval_service.py | CLI／HTTP共用检索资源构造；search_evidence负责来源限定、搜索及耗时 | 助手抽取公共构造；用户编排搜索 |
+| api.py | HTTP schema、lifespan、健康／就绪、错误协议及完整搜索响应 | 助手协议配套；用户连接搜索响应 |
+| retrieve_core.py | NumPy点积Top-K与Qdrant查询，统一返回原证据ID、正文和定位；数据库迁移及持久化已实测 | 用户核心；助手格式检查 |
 | retrieve_bm25.py | 分词、BM25 构建与检索 | 用户 |
 | retrieve_rrf.py | 多路排名融合与统一查询编排，12项合成检查通过；CLI已接入 | 用户 |
 | rerank_core.py | 纯函数12项无权重验收通过，保留原生转换异常；Qwen4B／8B及BGE真实完整运行已共用 | 用户；助手仅整理异常提示及无用导入／空白 |
