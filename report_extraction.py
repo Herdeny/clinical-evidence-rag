@@ -8,6 +8,7 @@ import hashlib
 import json
 from io import BytesIO
 import math  # 拒绝非有限或越界的OCR坐标。
+from multiprocessing.spawn import prepare
 import os  # 原子发布完整缓存，避免读取半写入的JSON。
 from pathlib import Path
 from pyexpat.errors import messages
@@ -28,6 +29,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, Strict
 from tqdm import tqdm
 
 from qa_core import _iter_ordered_results
+from scripts.data.prepare_drug_sources import API
 
 
 REPORT_EXTRACTION_PROMPT = """你是医学报告的结构化信息抽取程序。请从提供的报告图片中提取所有可见的检验项目。
@@ -592,6 +594,35 @@ def extract_report_items(image_content, *, llm):
     return _report_response_result(responses)
 
 
+def extract_report_image_file(image_path, *, llm, expected_sha256=None):
+    """准备单张报告原图并执行一次字段抽取，保留输入身份及阶段耗时。"""
+    record = {
+        "image_info": None,  # 原图摘要、格式及尺寸；不包含Base64正文。
+        "image_prepare_latency_ms": None,  # 读取、验证和编码原图的耗时。
+        "extraction_latency_ms": None,  # 结构化抽取调用及结果解析的耗时。
+        "model_called": False,  # 是否已进入本次字段抽取调用。
+        "result": None,  # 原样保留抽取状态、字段、用量和原始响应。
+    }
+    prepare_start = perf_counter()
+    try:
+        image_content, image_info = prepare_report_image(image_path, expected_sha256=expected_sha256)  # 只对视觉消息生成Base64，不让OCR上传先编码再解码。
+        record["image_info"] = image_info
+    except ReportImageError as exc:
+        record["result"] = _empty_report_result("error", error=f"{type(exc).__name__}: {exc}")
+        return record
+    finally:
+        record["image_prepare_latency_ms"] = (perf_counter() - prepare_start) * 1000
+    extraction_start = perf_counter()
+    try:
+        record["model_called"] = True
+        record["result"] = extract_report_items(image_content, llm=llm)  # 直接调用结构化抽取。
+    except APIError as exc:
+        record["result"] = _empty_report_result("error", error=f"{type(exc).__name__}: {exc}")
+    finally:
+        record["extraction_latency_ms"] = (perf_counter() - extraction_start) * 1000
+    return record
+
+
 def extract_report_items_from_text(ocr_text, *, llm):
     """对完整OCR原文调用一次五字段抽取，不接收图片或参考标注。"""
     if not isinstance(ocr_text, str):
@@ -888,25 +919,7 @@ def iter_report_extractions(reports_df, *, llm, max_workers=1, grading_fn=None, 
             if record["result"]["status"] != "ok":
                 record["failure_stage"] = "extraction"
         elif report["input_status"] == "ready":
-            try:
-                start_time = perf_counter()
-                image_content, image_info = prepare_report_image(report["image_path"], expected_sha256=report["image_sha256"])
-                record["image_info"] = image_info
-            except ReportImageError as exc:
-                record["result"] = _empty_report_result("error", error=str(exc))
-                return record
-            finally:
-                record["image_prepare_latency_ms"] = int((perf_counter() - start_time) * 1000)
-                
-            try:
-                start_time = perf_counter()
-                record["model_called"] = True
-                result = extract_report_items(image_content, llm=llm)
-                record["result"] = result
-            except APIError as exc:
-                record["result"] = _empty_report_result("error", error=f"APIError: {exc}")
-            finally:
-                record["extraction_latency_ms"] = int((perf_counter() - start_time) * 1000)
+            record.update(extract_report_image_file(report["image_path"], llm=llm, expected_sha256=report["image_sha256"]))  # 批量任务与HTTP共用单图处理及阶段耗时。
         if grading_fn is not None and record["result"]["status"] == "ok":
             try:
                 grading_start = perf_counter()

@@ -15,5 +15,13 @@
     "max_retrieval_rounds": 2,
     "max_k": 10,
     "trace_db": "cache/api/requests.sqlite3"
+  },
+  "reports": {
+    "enabled": true,
+    "model_name": "deepseek_flash_report",
+    "upload_dir": "cache/api/reports",
+    "trace_db": "cache/api/requests.sqlite3",
+    "max_upload_bytes": 33554432,
+    "max_concurrent_extractions": 1
   }
 }

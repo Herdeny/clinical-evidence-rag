@@ -12,8 +12,31 @@ from pathlib import Path
 import pandas as pd
 
 
+def _summarize_model_calls(results, *, empty_token_total=0):
+    """统一汇总实际模型调用；零调用沿用各类历史报告的输出口径。"""
+    token_fields = ('input_tokens', 'output_tokens', 'total_tokens')  # 已知用量须包含三个完整字段。
+    known_usage = []  # 失败但已有完整用量的调用也参与求和。
+    for result in results:
+        if type(result) is not dict:
+            raise TypeError('model call result must be a dictionary')  # 不把未解析文本当成调用记录。
+        if result['status'] not in ('ok', 'error'):
+            raise ValueError('invalid model call status')  # 跳过或未作答不计为模型调用。
+        usage = result.get('usage_metadata')  # 未知用量保持未知。
+        if isinstance(usage, dict) and all(type(usage.get(key)) is int and usage[key] >= 0 for key in token_fields):
+            known_usage.append(usage)  # 不完整或非法用量不能补零求和。
+    unknown_total = empty_token_total if not results else None  # 无调用与有调用但全未知分别处理。
+    return {  # 各任务只需补充自己的题数、阶段数及计数范围。
+        'call_count': len(results),  # 每次真实调用只收集一次。
+        'ok_count': sum(result['status'] == 'ok' for result in results),  # 返回格式可用，不表示医学正确。
+        'error_count': sum(result['status'] == 'error' for result in results),  # 包括已产生用量的失败调用。
+        'usage_known_count': len(known_usage),  # 完整已知用量的调用数量。
+        'usage_unknown_count': len(results) - len(known_usage),  # 不将未知调用伪装成免费。
+        'known_token_totals': {key: sum(usage[key] for usage in known_usage) if known_usage else unknown_total for key in token_fields},  # 保留既有字段与统计结果。
+    }
+
+
 def prepare_api_trace_store(path):
-    """准备本地HTTP问答轨迹表，不保存客户端或凭据。"""
+    """准备本地HTTP问答与报告轨迹表，不保存客户端或凭据。"""
     import sqlite3  # 轨迹使用标准库SQLite，不引入外部服务。
     from contextlib import closing  # SQLite事务上下文不会自动关闭连接。
     path = Path(path).resolve()  # 数据库位置只由服务配置指定。
@@ -22,6 +45,7 @@ def prepare_api_trace_store(path):
         connection.execute('PRAGMA journal_mode=WAL')  # 允许查询历史时继续追加新轨迹。
         with connection:
             connection.execute('CREATE TABLE IF NOT EXISTS qa_traces (trace_id TEXT PRIMARY KEY, corpus_id TEXT NOT NULL, created_utc TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, payload_json TEXT NOT NULL)')  # 每个请求对应一份完整JSON轨迹。
+            connection.execute('CREATE TABLE IF NOT EXISTS report_traces (trace_id TEXT PRIMARY KEY, report_id TEXT NOT NULL, created_utc TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, payload_json TEXT NOT NULL)')  # 上传原图以报告身份关联，不冒称检索语料。
     return path  # 后续请求分别持有短生命周期连接。
 
 
@@ -33,6 +57,48 @@ def save_api_trace(path, *, trace_id, corpus_id, payload):
     with closing(sqlite3.connect(Path(path), timeout=10)) as connection:
         with connection:
             connection.execute('INSERT INTO qa_traces (trace_id, corpus_id, payload_json) VALUES (?, ?, ?)', (trace_id, corpus_id, data))  # 参数绑定避免把输入解释成SQL。
+
+
+def save_report_api_trace(path, *, trace_id, report_id, payload):
+    """保存报告请求的原图身份、抽取结果及原始模型响应。"""
+    import sqlite3  # 报告请求同样使用独立短连接。
+    from contextlib import closing  # 事务完成后关闭连接。
+    data = json.dumps(payload, ensure_ascii=False, allow_nan=False)  # 输入和原始响应原样序列化。
+    with closing(sqlite3.connect(Path(path), timeout=10)) as connection:
+        with connection:
+            connection.execute('INSERT INTO report_traces (trace_id, report_id, payload_json) VALUES (?, ?, ?)', (trace_id, report_id, data))  # 同图多次请求各留独立轨迹，旧标识不覆盖。
+
+
+def save_report_upload(stream, *, upload_dir, max_bytes):
+    """按实际字节摘要保存上传原件，不使用客户端文件名拼接路径。"""
+    import os  # 用同目录硬链接原子发布，避免并发请求覆盖原件。
+    import tempfile  # 接收未完成的内容只进入本次临时文件。
+    upload_dir = Path(upload_dir).resolve()  # 保存位置只由服务配置决定。
+    upload_dir.mkdir(parents=True, exist_ok=True)  # 原件仍放在项目缓存目录。
+    digest, count = hashlib.sha256(), 0  # 摘要与大小来自实际读取内容。
+    temporary_path = None  # 失败时只清理本次临时文件。
+    try:
+        with tempfile.NamedTemporaryFile(dir=upload_dir, prefix='.upload-', delete=False) as target:
+            temporary_path = Path(target.name)  # 临时文件与最终原件位于同一文件系统。
+            for block in iter(lambda: stream.read(1024 * 1024), b''):
+                count += len(block)  # 不信任HTTP头声明的文件大小。
+                if count > max_bytes:
+                    raise OverflowError('report upload exceeds the configured byte limit')  # 超限时不发布半份原件。
+                digest.update(block)  # 原始字节不压缩、不缩放、不重新编码。
+                target.write(block)  # 分块写入，避免额外构建完整内存副本。
+        if count == 0:
+            raise ValueError('report upload is empty')  # 空文件不进入模型。
+        image_sha256 = digest.hexdigest()  # 内容相同的文件具有相同原件身份。
+        path = upload_dir / f'{image_sha256}.bin'  # 扩展名不决定实际图片格式。
+        try:
+            os.link(temporary_path, path)  # 目标已存在时不覆盖，包括同时上传同图的情况。
+        except FileExistsError:
+            if _sha256_file(path) != image_sha256:
+                raise ValueError('stored report image differs from its SHA-256 identity')  # 原件损坏不当作有效复用。
+        return {'image_path': str(path), 'image_sha256': image_sha256, 'byte_count': count}  # 仅返回输入身份，不含Base64。
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)  # 成功发布后也清理临时文件名。
 
 
 # 定义 _sha256_file：以流式读取计算输入文件指纹，记录评测真正使用的数据版本。
@@ -117,7 +183,6 @@ def save_qa_results(records, *, score_fn, config, run_name, result_dir):  # 保�
         eval_df, metrics = score_fn(saved)  # 生成结束后使用传入的评分回调汇总结果。
         label_qa = config.get("qa_format") == "label_open_ended"  # 原生开放式问答有独立的生成后判分阶段。
         label_graph = label_qa and any(record.get("evidence_state") is not None for record in saved)  # 普通标签条件保持原来的两个阶段。
-        token_fields = ("input_tokens", "output_tokens", "total_tokens")  # 沿用原有用量汇总口径。
         stage_results = {stage: [] for stage in (("answer", "grading") if label_qa else ("answer", "evidence_review", "query_rewrite"))}  # 只收集当前任务实际发生的阶段。
         measured = {field: [] for field in (("context_latency_ms", "qa_latency_ms", "grading_latency_ms") if label_qa else ("retrieve_latency_ms", "qa_latency_ms", "evidence_latency_ms", "review_latency_ms", "rewrite_elapsed_ms"))}  # 全标签材料取用不冒称检索耗时。
         if label_graph:  # 评估和改写使用各轮历史，避免只计最后一次调用。
@@ -155,24 +220,8 @@ def save_qa_results(records, *, score_fn, config, run_name, result_dir):  # 保�
             if label_graph and record.get("evidence_latency_ms") is not None:  # 标签图墙钟与检索累计不相加。
                 measured["evidence_latency_ms"].append(record["evidence_latency_ms"])  # 包含检索、评估、查询生成与图开销。
 
-        call_results = [result for results in stage_results.values() for result in results]  # 汇总全部真实模型调用。
-        call_summaries = {}  # 总体和各阶段使用同一套用量口径。
-        for stage, results in (("all", call_results), *stage_results.items()):
-            known_usage = []  # 不完整用量仍归为未知。
-            for result in results:
-                if type(result) is not dict: raise TypeError("model call result must be a dictionary")  # 每次调用保留完整结果包。
-                if result["status"] not in ("ok", "error"): raise ValueError("invalid model call status")  # unanswered不是一次模型调用的返回状态。
-                usage = result.get("usage_metadata")  # 解析失败也可能具有完整的已知用量。
-                if isinstance(usage, dict) and all(type(usage.get(key)) is int and usage[key] >= 0 for key in token_fields):
-                    known_usage.append(usage)  # 已知成功与失败用量都计入总数。
-            call_summaries[stage] = {
-                "call_count": len(results),  # 实际模型调用次数。
-                "ok_count": sum(result["status"] == "ok" for result in results),  # 返回格式及校验通过数，不等于题目答对数。
-                "error_count": sum(result["status"] == "error" for result in results),  # 包括已发生的失败调用。
-                "usage_known_count": len(known_usage),  # 完整已知用量的调用数。
-                "usage_unknown_count": len(results) - len(known_usage),  # 未知用量不解释为零成本。
-                "known_token_totals": {key: sum(usage[key] for usage in known_usage) if known_usage or not results else None for key in token_fields},  # 零调用为零；有调用但全未知时为None。
-            }
+        call_results = [result for results in stage_results.values() for result in results]  # 各阶段的真实调用合并一次。
+        call_summaries = {stage: _summarize_model_calls(results) for stage, results in (("all", call_results), *stage_results.items())}  # 共用完整已知用量与失败统计。
         generation = {
             "query_count": len(saved),  # 全部已保存题目，包括未作答题。
             **call_summaries.pop("all"),  # 总成本覆盖评估、改写和最终问答。
@@ -357,26 +406,9 @@ def save_report_extraction_results(records, *, score_fn, config, run_name, resul
                     raise ValueError(f"{field} must be finite and nonnegative")
                 values.append(float(value))
 
-        token_fields = ("input_tokens", "output_tokens", "total_tokens")
-        call_results = [result for results in stage_results.values() for result in results]
-        call_summaries = {}
-        for stage, results in (("all", call_results), *stage_results.items()):
-            known_usage = []
-            for result in results:
-                usage = result.get("usage_metadata")
-                if isinstance(usage, dict) and all(type(usage.get(key)) is int and usage[key] >= 0 for key in token_fields):
-                    known_usage.append(usage)
-            call_summaries[stage] = {
-                "call_count": len(results),
-                "ok_count": sum(result["status"] == "ok" for result in results),
-                "error_count": sum(result["status"] == "error" for result in results),
-                "usage_known_count": len(known_usage),
-                "usage_unknown_count": len(results) - len(known_usage),
-                "known_token_totals": {
-                    key: sum(usage[key] for usage in known_usage) if known_usage or not results else None
-                    for key in token_fields
-                },
-            }
+        token_fields = ('input_tokens', 'output_tokens', 'total_tokens')  # OCR参考用量独立于聊天模型调用统计。
+        call_results = [result for results in stage_results.values() for result in results]  # 复用／离线重校验不进入新调用列表。
+        call_summaries = {stage: _summarize_model_calls(results) for stage, results in (("all", call_results), *stage_results.items())}  # 各阶段与总计使用同一口径。
         generation = {
             "report_count": len(saved),
             **call_summaries.pop("all"),
@@ -506,20 +538,9 @@ def save_answer_review_results(records, *, config, run_name, result_dir):  # 保
             "evidence_support": {value: sum(item["evidence_support"] == value for item in usable) for value in ("supported", "partial", "unsupported", "conflicting", "uncertain")},  # 这是模型判断分布，不是医学支持率真值。
             "quote_count": sum(len(item["evidence_quotes"]) for item in usable),  # 统计已通过单题定位校验的引用条数。
         }  # 不输出准确率或修改原基线分数。
-        token_fields = ("input_tokens", "output_tokens", "total_tokens")  # 沿用项目已有用量字段。
-        known_usage = []  # 仅完整已知的实际调用用量参加求和。
-        for result in call_results:  # 遍历所有实际审查轮次，跳过题不在这里。
-            usage = result.get("usage_metadata")  # 包括校验失败但已返回完整用量的轮次。
-            if isinstance(usage, dict) and all(type(usage.get(key)) is int and usage[key] >= 0 for key in token_fields):  # 口径与原QA一致。
-                known_usage.append(usage)  # 保留解析失败但已知的成本。
         generation = {  # 单独记录真正执行过的审查调用。
             "query_count": len(attempted),  # 实际进入审查图的题数。
-            "call_count": len(call_results),  # 一题发生修正时会贡献多次调用。
-            "ok_count": sum(result["status"] == "ok" for result in call_results),  # 按每轮输出可用状态计数。
-            "error_count": sum(result["status"] == "error" for result in call_results),  # 包括后来修正成功题中的失败轮。
-            "usage_known_count": len(known_usage),  # 完整已知用量的调用数。
-            "usage_unknown_count": len(call_results) - len(known_usage),  # 未知用量按调用计，跳过题不在分母中。
-            "known_token_totals": {key: sum(usage[key] for usage in known_usage) if known_usage else None for key in token_fields},  # 全未知或未调用时保持None。
+            **_summarize_model_calls(call_results, empty_token_total=None),  # 保留审查报告零调用时的历史空值。
             "count_scope": "query_count counts reviewed questions; call_count, ok_count and error_count count all review attempts.",  # 明确题级与调用级计数区别。
             "usage_scope": "Complete usage records across all review attempts, including failed attempts; excludes unknown or partial usage and skipped reviews.",  # 不漏掉第一轮失败成本。
         }  # 不推算接口未返回的token或费用。
@@ -624,9 +645,13 @@ def save_answer_revision_results(records, *, score_fn, config, run_name, result_
         triggered_count = sum(row["revisions"] > 0 for row in saved)  # 实际发生至少一次新生成的题数。
         revision = {"query_count": len(saved), "original_error_count": sum(row["original_result"]["status"] == "error" for row in saved), "triggered_count": triggered_count, "not_revised_count": len(saved) - triggered_count, "accepted_count": accepted_count, "retained_original_count": len(saved) - accepted_count, "stop_reasons": dict(Counter(row["stop_reason"] for row in saved)), "count_scope": "accepted_count counts candidate selections, not correct answers"}  # 题级采用和模型调用分开统计。
         call_results = generation_results + review_results  # 只包含新生成与新审查，不包含历史原调用。
-        token_fields = ("input_tokens", "output_tokens", "total_tokens")  # 沿用已有token字段。
-        known_usage = [result["usage_metadata"] for result in call_results if isinstance(result.get("usage_metadata"), dict) and all(type(result["usage_metadata"].get(key)) is int and result["usage_metadata"][key] >= 0 for key in token_fields)]  # 完整已知用量才求和，包括解析和引用失败。
-        generation = {"query_count": triggered_count, "call_count": len(call_results), "answer_generation_call_count": len(generation_results), "review_call_count": len(review_results), "ok_count": sum(result["status"] == "ok" for result in call_results), "error_count": sum(result["status"] == "error" for result in call_results), "usage_known_count": len(known_usage), "usage_unknown_count": len(call_results) - len(known_usage), "known_token_totals": {key: sum(usage[key] for usage in known_usage) if known_usage else None for key in token_fields}, "usage_scope": "New generation and all candidate review attempts only; includes known usage of failed attempts; excludes historical results, final-result copies and unknown usage"}  # 不将未知调用记成零token。
+        generation = {  # 历史原答案和最终结果副本不计为新调用。
+            "query_count": triggered_count,  # 实际触发修订的题数。
+            **_summarize_model_calls(call_results, empty_token_total=None),  # 沿用旧修订报告的零调用空值。
+            "answer_generation_call_count": len(generation_results),  # 真实新生成次数。
+            "review_call_count": len(review_results),  # 包括失败和修正轮。
+            "usage_scope": "New generation and all candidate review attempts only; includes known usage of failed attempts; excludes historical results, final-result copies and unknown usage",  # 保持原计数范围。
+        }
         scopes = {"revision_latency_ms": "graph.invoke wall time per usable-original question, including zero-call routing; excludes graph construction and saving", "qa_latency_ms": "per new answer-generation attempt", "review_latency_ms": "per new candidate-review attempt"}  # 明确区分总图和单次模型调用耗时。
         latency = {field: {"count": len(values), "mean": mean(values) if values else None, "median": median(values) if values else None, "scope": scopes[field]} for field, values in elapsed_values.items()}  # 未执行阶段不伪造零耗时。
         return {"original_metrics": original_metrics, "metrics": metrics, "comparison": comparison, "revision": revision, "generation": generation, "latency": latency, "per_query": final_eval.to_dict(orient="records")}  # 原始轨迹仍完整保存在JSONL。

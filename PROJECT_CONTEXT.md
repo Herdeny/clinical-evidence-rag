@@ -6,6 +6,30 @@
 
 ## 1. 当前应从哪里继续
 
+**最新完成：报告图片上传的真实HTTP与SQLite验收已通过。** 用户完成report_upload_api_smoke_01，7请求依次health200／ready200／report_image200／invalid_image422／empty_image422／missing_file_field422／search_after_errors200。固定MedRepBench原图抽取4个项目，仅1次deepseek-flash（deepseek_flash_report配置）、输入1651／输出227／总1878 tokens；cache_read1408属于输入子集，不另加。无Pro判分，成功与坏图2条report_traces原件分别与HTTP／导出逐值核对；原始工具参数、保存字段及公开items一致。响应SHA6cdef56c0dda6321ff5a15d782be5120768a58fecbb47a997779ae236496ddd9。不能再列为待运行，不重复这次请求或818报告评测。
+
+**独立复核与阶段交付。** results/report_upload_api_smoke_01_acceptance.json为accepted：29项冻结源码／配置／公开输入／缓存／执行配套指纹一致，7条trace与服务日志关联、一次查询模型初始化、原件SHA与实际PNG、3条原搜索命中正文／来源、两个SQLite完整原件均独立只读核对。此次抽取函数约1116.06ms是单次观察，不报延迟基准或字段准确率。复核时服务尚无Application shutdown complete，资源文件为空；按Ctrl+C关闭由用户执行，不代其终止服务，不冒称已验正常退出。助手新模型／API／Qdrant调用0，未读.env。README及ENG-040已按真实范围更新，阶段集中同步报告上传及此前可读性整理，不包含用户无关空白／Notebook删除／.vscode／改写草稿。Git交付状态以实际commit／push及acceptance.git_delivery为准。
+
+**后续主线。** 当前服务已覆盖检索、开放式证据QA、检验报告图片抽取和SQLite原始轨迹；PDF／字段精确原图位置／报告到循证检索尚未完成，下一阶段先核现有PDF解析与所需公开数据再增量接入。产品身份消歧、指南／说明书／论文联合查证、运行记录查询、完整应用Docker／依赖锁定和最终MIRAGE7663对照仍待完成；不因接口已通就宣称最终医疗系统完成。核心仍用户写，助手负责校验／I/O／提示词与服务配套，用户运行真实模型。以下为本阶段设计与准备历史，当前以上述实测完成状态为准。
+
+**当前任务：按原计划推进报告图片上传与字段抽取接口。** 用户最新要求先继续原主线，不扩大可读性整理。已有真实检索／QA HTTP及SQLite验收通过，报告直读／OCR公开数据对照已完成；本轮复用报告图片直读分支、原模型和中文提示，不重跑818报告、不增加新模型或数据。首个接口只覆盖已有实测的检验报告图片五字段抽取，不宣称PDF、任意CT报告、诊断或字段精确框定位已经实现。
+
+**用户单图函数已完成，配套离线通过，下一步用户真实HTTP联调。** extract_report_image_file(image_path, *, llm, expected_sha256=None)已实际核对：原图准备、一次字段抽取、坏图零调用、APIError失败记录、指纹／编程错误原样传播正确。用户保留浮点毫秒，无需为旧整数计时强制改写。助手未改该函数或原抽取／OCR／判分定义；iter_report_extractions的图片分支用一行record.update复用它，原有提示词和评分规则保持。上传／校验／保存均在既有api.py及retrieval_results_io.py增量实现，无新增根模块或业务runner。
+
+**新增接口及预算。** POST /api/v1/reports/extract以multipart字段file接收单图，按原字节SHA-256保存cache/api/reports/<sha>.bin；不以客户端文件名或MIME作为身份。32MiB文件上限，HTTP整body再留64KiB multipart开销，最多一文件零文本表单字段；实际图片仍单帧且每边8192。返回五字段、原图摘要与image粒度page1，不声称字段框或医学正确。空图／坏图422、文件超限413、模型／解析失败502、关闭或繁忙503；异常后旧搜索正常。默认报告独立并发1，复用_RequestLLM观察每次真实调用，Base64不存HTTP／SQLite。报告专用report_traces与qa_traces默认共库分表，不覆写旧记录。
+
+**沿用实测报告配置。** reports.model_name为deepseek_flash_report，模型deepseek-flash、max_tokens8192、timeout120、max_retries0，保持818图片直读预算；QA仍deepseek_flash的2048／60，两个配置各持客户端。若部署显式选同配置才共享，生命周期分别正确关闭。早期配套一度使用通用Flash配置，在真实运行前已核对并修正，未调用模型；旧辅助01核对保留，当前以report_upload_api_01_offline_validation_02.json及_qa_regression_02.json为准。检查固定响应／临时原图和SQLite，真实模型／API／Qdrant均0，不读.env；旧QA普通／两轮／失败成本及7条原件回归通过。不为了测试强制核心异常或计时类型。
+
+**用户运行安排。** report_upload_api_smoke_01准备但尚未执行：固定MedRepBench e7f968085012e6760895c531cedf344f812e54ff的1000_b_image_1672751880704286725.jpg，207269字节，SHA7e88b9839a501f8a493e29fbd98239ab49c6b3529a0e5e4b12bd694c764a4235。文件名.jpg但实际PNG，准备及HTTP核对必须据内容给image/png，不能为检查转JPEG；对应既有ENG-040。两个终端分别bash results/report_upload_api_smoke_01_source_snapshot/user_terminal_command.sh --serve／--check；若8000旧服务存在，先由用户在旧终端Ctrl+C关闭。7请求、最多1次Flash抽取、0Pro判分，核对成功与坏图2条SQLite原件、上传字节、错误零调用及旧搜索恢复；不重跑818或其他完整开发集。本轮代码暂不提交，等真实接口单元验收后连同可读性整理集中同步，保留用户无关改动。
+
+**此前第一轮可读性整理已通过。** 用户指出参考项目方法简短、我们的代码偏多。已实际核对固定Adaptive-rag的vector.py／chat_service.py：VectorRetriever.search6行是调用Embedding和独立store.search，vector.py共181行，ChatService.chat13行分别调用状态、执行、响应及保存；不能只比较一层包装与全部实现。我们的问题在于部分入口／格式／保存／统计混杂，之前增量加检查后没有及时整理。已整理助手负责的辅助层，核心仍用户写。
+
+**已改动三处，未新增根模块。** api.py把原51行evidence_qa分成_validate_qa_payload、_execute_qa_request及_build_qa_response，路由只7行；保留原HTTP字段／状态码、模型调用顺序、预算、原始响应与SQLite持久化。API总物理行356→372，属于职责拆分，不宣传总代码减少。retrieval_results_io四类保存流程共用_summarize_model_calls，1102→1084行；历史零调用0／None各自口径保留，不为测试强行改规范。docs/project_files.md从236→78行，改为当前职责与阅读路径，旧导航原件保留在results/readability_cleanup_01_source_snapshot/source/docs，详细历史仍在本文件和Git。qa_core／evidence_review／run_benchmark_eval与本轮开始快照字节完全不变；用户旧空白、Notebook删除和草稿保留。
+
+**验证范围与后续。** results/readability_cleanup_01.json为first_cleanup_passed：四份真实旧输出（PubMedQA QA500、MedRepBench OCR818、图审查500、修订500）共2318条分别由整理前／后保存器回放，完整summary逐值相同、逐题JSONL字节相同，原件SHA不变；只重算旧预测及旧judge成绩，不发模型／检索请求。共用统计的失败已知用量、全未知及零调用已核对。旧辅助回放脚本读取JSONL曾误用splitlines把正文Unicode分隔符当行，已只修配套读取方式；不改业务来迎合检查，不计工程问题。离线HTTP复用既有模型／数据库替身，预算／错误／来源／SQLite／资源关闭均通过，报告readability_cleanup_01_http_validation.json；派生检查基线改为当前build_llm实际所在retrieval_service，不为旧测试位置改核心。模型／LLM／真实检索／Qdrant操作均0，无需用户重跑完成的付费实验。
+
+**代码组织约定与当前交付。** 主流程清楚表达步骤；外部输入／模型返回在所属边界校验；预算、来源／引用和缓存身份保护仍有明确归属；重复统计／格式集中，避免新业务继续复制。当前CLI仍1003行、main_qa263行及部分图节点／报告任务较长，这轮未声称已全部整理；后续结合对应任务按职责拆分。下一步报告上传沿当前服务路径接现有抽取，避免再把校验、保存、评分塞入一个函数。用户已要求降低提交频率，本次结构整理暂不单独commit／push，和下一个完整报告服务单元集中同步；上一阶段真实完成已62b9c3754426e43e6de939b5351df5c2ad6f9495推送。以下为此前真实QA验收及更早历史，不再重跑。
+
 **当前完成：开放式证据QA的真实HTTP与SQLite验收已通过。** 用户执行evidence_qa_api_smoke_01，共10请求（健康／就绪、普通QA、图QA、空来源QA、四项422、错误后的原搜索）。同NFCorpus dev公开查询PLAIN-1，实际3次Flash=2回答＋1评估，0改写／0judge；输入8,515、输出2,083、总10,598 tokens，全部用量已知。空来源无最终回答且0模型调用。3条QA完整原件写入cache/api/requests.sqlite3并导出本轮_traces.jsonl，SQLite与导出、HTTP逐值一致；初始化查询模型日志仅一次。原始响应SHA=bbedeae4bd0d3c4e87ea76e54f45d3d29c68ef3921eb76963829d431a654e589。新QA不再列待写或待运行，不重跑本样例或324／3696开发集。
 
 **独立复核与实际范围。** results/evidence_qa_api_smoke_01_acceptance.json为accepted：26项执行源码／配置／公开输入／缓存／启动器SHA一致，10条HTTP状态及trace日志、全部命中原文／来源／定位／逐claim ID、3条SQLite原始响应和运行身份、每次用量及汇总均独立核对。图本轮首轮充分、只有一次检索，未实际触发补查；普通和图生成输入的ID／正文／来源／定位相同，完整hit对象中的分数不同来自原图RRF，分数不进入生成提示。两次生成都partial，不把措辞差异或调用增加当补查／准确率收益。两轮与异常分支仍引用此前离线真实图固定响应检查；不冒称本轮真实2轮覆盖。复核时服务尚无正常退出日志、资源文件为空，用户可在启动终端Ctrl+C关闭，不代其终止服务或假装测得退出。助手新模型／LLM／Qdrant调用0。
