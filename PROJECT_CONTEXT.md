@@ -6,6 +6,38 @@
 
 ## 1. 当前应从哪里继续
 
+**当前完成：开放式证据QA的真实HTTP与SQLite验收已通过。** 用户执行evidence_qa_api_smoke_01，共10请求（健康／就绪、普通QA、图QA、空来源QA、四项422、错误后的原搜索）。同NFCorpus dev公开查询PLAIN-1，实际3次Flash=2回答＋1评估，0改写／0judge；输入8,515、输出2,083、总10,598 tokens，全部用量已知。空来源无最终回答且0模型调用。3条QA完整原件写入cache/api/requests.sqlite3并导出本轮_traces.jsonl，SQLite与导出、HTTP逐值一致；初始化查询模型日志仅一次。原始响应SHA=bbedeae4bd0d3c4e87ea76e54f45d3d29c68ef3921eb76963829d431a654e589。新QA不再列待写或待运行，不重跑本样例或324／3696开发集。
+
+**独立复核与实际范围。** results/evidence_qa_api_smoke_01_acceptance.json为accepted：26项执行源码／配置／公开输入／缓存／启动器SHA一致，10条HTTP状态及trace日志、全部命中原文／来源／定位／逐claim ID、3条SQLite原始响应和运行身份、每次用量及汇总均独立核对。图本轮首轮充分、只有一次检索，未实际触发补查；普通和图生成输入的ID／正文／来源／定位相同，完整hit对象中的分数不同来自原图RRF，分数不进入生成提示。两次生成都partial，不把措辞差异或调用增加当补查／准确率收益。两轮与异常分支仍引用此前离线真实图固定响应检查；不冒称本轮真实2轮覆盖。复核时服务尚无正常退出日志、资源文件为空，用户可在启动终端Ctrl+C关闭，不代其终止服务或假装测得退出。助手新模型／LLM／Qdrant调用0。
+
+**实际语义观察不混成功能结论。** 本例英文查询两次均输出中文，与提示的语言要求不一致，已增补ENG-029。评估器认为可给有范围的研究回答，生成器返回partial；两字段职责不同，不直接认定评估错或强制改成answered，后续需明确答复完整性和允许生成的语义，增补ENG-035。本轮不改原提示、回答或路由，不新增付费judge，不造公开benchmark标签。README已补真实QA用法／预算／成本及SQLite原件，并保持正式效果与医学结论的范围。
+
+**本阶段集中交付及后续。** 提交服务核心、HTTP／共享客户端／SQLite配套、公开API配置、CLI构造复用及相关文档；原benchmark问题／gold／评分／选择题及说明书函数保持。以实际Git与acceptance.git_delivery记录提交和push结果，不逐个小修正同步；未包含用户Notebook删除、.vscode、改写草稿或evidence_review／query_rewrite旧空白。原prepare／validation／SQLite导出不回写。下一阶段沿现有报告抽取业务接报告上传／字段与证据的服务流程，先检查现有接口及解析能力；PDF及字段精确定位、产品识别／三源核对、完整应用Docker／依赖锁定和最终MIRAGE7,663仍未完成。核心继续用户写、格式／I/O助手负责、真实模型和服务用户运行。下面为本阶段设计、准备和旧修正历史，不作为当前待办。
+
+**当前：开放式证据QA核心及HTTP／SQLite配套离线通过，等待用户真实联调。** 用户已修正retrieve_latency_ms历史键和hits参数，助手清理阻止导入的未使用mistralai.Chat，之后只整理行尾空白（AST不变），不重写用户两个业务函数。results/evidence_qa_service_core_validation_01.json通过13条实际生成／原LangGraph固定响应路径：普通完整／部分／不足、空材料、充分、澄清、预算、重复、两轮新证据、评估解析失败、引用失败成本、API未知成本及编程异常传播。旧公开选择题／说明书函数及schema AST保持；新模型／LLM／Qdrant调用0。
+
+**助手完成的接线。** 现有api.py增加POST /api/v1/qa，复用SearchRequest并接agentic_retrieval与最多2轮；默认普通RAG、k5，部署max_k10、research_qa。沿用deepseek_flash（模型deepseek-flash、temperature0、max_tokens2048、timeout60、max_retries0），模型选择不改。原run_benchmark_eval.build_llm原样移动retrieval_service，CLI导入复用，相关运行源码指纹包含新位置。lifespan统一创建一次LLM／查询模型／Qdrant，以AsyncExitStack回收同步和异步SDK客户端。每请求来源回调保持初查／补查同源；每轮检查实际编码上限，模型产生超长补查走502、不归咎用户；输入或预算422、关闭QA503、模型／输出失败502。请求级观察器记录真实调用顺序、已知／未知用量和失败成本，不复制最终结果计费，不加judge或重试；技术失败与正常未作答分开。
+
+**SQLite原件已接在既有保存模块。** retrieval_results_io.prepare_api_trace_store／save_api_trace使用stdlib sqlite3，默认cache/api/requests.sqlite3，qa_traces按trace_id唯一写入。每请求短连接、参数化INSERT、事务提交、显式close，不覆盖旧标识。保存请求／公开LLM和检索配置／服务源码SHA／完整业务历史／每次原始AIMessage（解析及引用失败也存），异常中断时仍存已发生模型调用。原始消息只存本地，不混入公开HTTP日志；HTTP返回可用结论／最终hits／缺口／停止原因／调用用量。存储失败不假装可回查，不覆盖原有业务异常。不开QA不读凭据、不建数据库；助手从未读取.env。
+
+**离线HTTP／原件核对。** results/evidence_qa_http_validation_02.json为passed，01保留为此前HTTP接线历史：真实路由及用户业务、原LangGraph用固定边界响应，核普通／两轮最终证据／来源／澄清／空结果／422／502／每轮token检查／早期失败成本、SQLite七条成功及失败中断原件、一次装配与同步／异步SDK关闭、QA关闭及build_llm移动AST保持。检查器在临时数据库执行，0真实服务／模型／Qdrant／LLM调用，未读环境。准备后只清理qa_core／retrieval_service的行尾空白，模块AST保持；不为测试修改核心业务。
+
+**下一步用户运行，两个终端、最多5次Flash且无Pro。** 新编号evidence_qa_api_smoke_01，先关闭上轮旧服务；终端一bash results/evidence_qa_api_smoke_01_source_snapshot/user_terminal_command.sh --serve，看到Application startup complete后终端二同命令--check。启动前检查8000端口，旧进程存在则无新模型／运行记录；原26项代码／配置／公开输入／完整缓存／配套SHA固定，Qwen8B／nfcorpus_qwen3_8b／旧文档缓存复用，无下载或重编码文档。10个HTTP请求，其中普通QA和有限补查用同一NFCorpus dev公开查询PLAIN-1“Why Deep Fried Foods May Cause Cancer”，另空来源QA0模型；其余健康／就绪／422及原搜索恢复。最多普通1＋图4=5次Flash，未要求模型一定补查，无准确率／临床结果，不重跑324／3696。检查逐条回查原文定位、结论ID／预算／成本、单次模型初始化、日志trace，以及SQLite三个QA原件；导出本轮_traces.jsonl，旧产物不覆盖。原始响应／检查日志／validation独立保存；失败仍保留用量与SQLite原件，不自动重试。运行中的启动器不得修改。准备回执results/evidence_qa_api_smoke_01_preparation.json为prepared_not_executed，助手未运行启动器；等用户贴真实结果后才做分析和阶段集中同步，本轮未提交。README仍以此前已实测检索服务为准，不提前宣称新QA已实测。
+
+**以下是本阶段任务设计与修正历史，当前状态以上述离线通过及待用户联调为准。**
+
+**最新复查：两个核心主体已写出，先修三处再接HTTP。** qa_core.py第3行新增from mistralai import Chat，实际导入报ImportError，且本次实现未用到它，应删除。retrieval_service.run_evidence_qa第269行汇总历史读取latency_ms，但原evidence_retrieval_node实际记录retrieve_latency_ms，应改为后者；第277行调用answer_evidence_question使用evidences关键字，而函数真实参数为hits，应改hits。单次生成的模板／结构化调用顺序正确；不生成分支用if/else隔开、末尾统一return record同样正确，不强迫改为立即返回。尚未运行新业务／模型／API／图，不提前接HTTP或提交。下面的占位准备为此前任务依据，当前以本段实际代码复查为准。
+
+**当前待写：开放式证据问答与服务编排两个函数。** 已按原服务路线在既有qa_core.py／retrieval_service.py增量准备，未新建根模块或runner，api.py／api_config保持上一阶段已验收版本。用户只替换qa_core.answer_evidence_question和retrieval_service.run_evidence_qa的NotImplementedError；schema、中文提示词、格式／引用身份检查、每请求来源绑定、失败／未作答结果格式及两份初始字典已由助手准备。两处核心未实现，不得将新问答接口或普通／补查问答称已运行；当前改动不提交、不跑模型。上一阶段实际交付50ef52704173d8f4cc8ab58bab51880369382bbb已push main。
+
+**回答结构与原因。** 现有选择题必须有options，现有说明书回答仅接单一产品且有drug_name，两者原函数／提示词不改。新增EvidenceAnswer(answer_status,claims,limitations)，每个EvidenceClaim为text和cited_evidence_ids；answered／partial／insufficient分别指核心问题可回答／部分可回答／没有实质支持，partial须有结论和限制，insufficient无结论但须有限制。_evidence_answer_result只检查格式及每条引用身份，不证明医学蕴含。保留raw_response及已知失败用量；不新增生成后judge或付费重试，不替换现有benchmark评分协议。
+
+**第一个函数的可用变量和具体任务。** answer_evidence_question(query,hits,*,llm)已提供evidence_payload、allowed_evidence_ids、system_text、human_text。用户序列化context_text=json.dumps(evidence_payload,ensure_ascii=False)；ChatPromptTemplate.from_messages组装system_text／human_text；llm.with_structured_output(schema=EvidenceAnswer,method='function_calling',include_raw=True)；prompts.invoke传query／context_text；structured_llm.invoke取得responses；return _evidence_answer_result(query,responses,allowed_evidence_ids=allowed_evidence_ids)。单次调用不检索、不构建客户端、不自行重试；APIError交给服务编排。
+
+**第二个函数的可用变量和具体任务。** run_evidence_qa(query,k,*,retrieve_fn,llm,source_id=None,agentic_retrieval=False,max_retrieval_rounds=2,review_task='research_qa')已核参数，scoped_retrieve_fn是当前请求独立绑定来源的回调，record及initial_state字典已创建。普通分支调用search_evidence(query,k,retrieve_fn=scoped_retrieve_fn)，填hits／retrieve_latency_ms，should_answer=bool(hits)，空结果stop_reason=no_evidence。图分支build_evidence_retrieval_graph(retrieve_fn=scoped_retrieve_fn,llm=llm,review_task=review_task)，以perf_counter计graph.invoke(initial_state,config={'recursion_limit':3*max_retrieval_rounds+1})耗时，保存evidence_state／evidence_latency_ms／最终hits／stop_reason；纯检索耗时=sum(item['retrieve_latency_ms'] for item in final_state['retrieval_history'])；should_answer=final_state['action']=='generate'。来源限定保持每轮一致；每请求只建轻量图和独立状态，共享已加载模型／索引，避免隐式可变来源注册表。
+
+**公共生成部分及验收。** should_answer=False时record.result=_unanswered_evidence_result(query,record['evidence_state'])后返回，不调用回答；True时先qa_start=perf_counter()，try调用answer_evidence_question(query,record['hits'],llm=llm)，except APIError用_evidence_qa_api_error_result(query,exc)，finally写qa_latency_ms。result.status为error则stop_reason=answer_generation_error；最后return record。检索／编程等非APIError不捕获掩盖。review_task当前默认research_qa匹配NFCorpus文献问题，未来临床／说明书准则仍显式选择，标签须有来源限定。离线helpers报告results/evidence_qa_service_preparation_01.json为helpers_checked_business_not_implemented：旧QA／检索函数及schema全部AST保持，结论格式／原文位置／未知引用／失败成本、来源绑定跨补查和跨请求隔离、旧API工厂均核对；真实LLM／模型／Qdrant／服务启动0。用户两处写完后一次核业务再由助手接原api.py的HTTP／客户端生命周期／每轮查询长度检查与成本配套，不新增教学runner，然后由用户执行普通RAG／有限补查功能联调。正式准确率继续公开benchmark，不把功能样例当新成绩。
+
 **当前完成：第一批FastAPI检索接口已由用户真实运行并通过。** retrieval_api_smoke_01共9请求：health／ready正常、Top3检索、MED-10精确来源过滤、缺失来源空结果、空白问题／布尔K／K>100均422、错误后再次检索正常。原件3,633条，真实Qwen3-Embedding-8B／Qdrant，日志仅1次模型初始化，0 LLM调用。原始响应SHA=fba5ed6ce0450093e2e48bbb63b681b565c11f1a3519bf48915095bdaf7d19a4。用户完成的search_evidence和search主体不再列待写，不重跑本轮或324题。
 
 **独立复核与交付。** results/retrieval_api_smoke_01_acceptance.json为accepted：固定18项源码／配置／正文／缓存／执行配套SHA全部一致，9条HTTP响应及trace与服务日志逐项对应，全部命中原文／来源／定位回查公开原件，过滤及空结果通过。第一次查询228.75ms、错误后29.03ms，仅两次观测，包含查询编码，不报服务延迟基准。复核时服务尚无Application shutdown complete，资源文件为空；没有冒充真实退出／关闭测量。正常关闭由用户终端Ctrl+C执行，不改运行中的启动器。原preparation为历史prepared_not_executed、run为启动动作，真实完成由validation及acceptance证明；不得回写这些原始产物。助手新模型／Qdrant／LLM调用0，未重启服务。本阶段集中提交同步，提交状态以实际Git及acceptance.git_delivery为准。

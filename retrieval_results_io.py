@@ -12,6 +12,29 @@ from pathlib import Path
 import pandas as pd
 
 
+def prepare_api_trace_store(path):
+    """准备本地HTTP问答轨迹表，不保存客户端或凭据。"""
+    import sqlite3  # 轨迹使用标准库SQLite，不引入外部服务。
+    from contextlib import closing  # SQLite事务上下文不会自动关闭连接。
+    path = Path(path).resolve()  # 数据库位置只由服务配置指定。
+    path.parent.mkdir(parents=True, exist_ok=True)  # 本地运行数据放在项目cache目录。
+    with closing(sqlite3.connect(path, timeout=10)) as connection:
+        connection.execute('PRAGMA journal_mode=WAL')  # 允许查询历史时继续追加新轨迹。
+        with connection:
+            connection.execute('CREATE TABLE IF NOT EXISTS qa_traces (trace_id TEXT PRIMARY KEY, corpus_id TEXT NOT NULL, created_utc TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, payload_json TEXT NOT NULL)')  # 每个请求对应一份完整JSON轨迹。
+    return path  # 后续请求分别持有短生命周期连接。
+
+
+def save_api_trace(path, *, trace_id, corpus_id, payload):
+    """保存一次请求的原始响应及调用成本，已有标识不覆盖。"""
+    import sqlite3  # 使用独立短连接，避免跨HTTP线程共用连接。
+    from contextlib import closing  # 事务提交和关闭连接分别管理。
+    data = json.dumps(payload, ensure_ascii=False, allow_nan=False)  # 非法数值不写成不可复查的JSON。
+    with closing(sqlite3.connect(Path(path), timeout=10)) as connection:
+        with connection:
+            connection.execute('INSERT INTO qa_traces (trace_id, corpus_id, payload_json) VALUES (?, ?, ?)', (trace_id, corpus_id, data))  # 参数绑定避免把输入解释成SQL。
+
+
 # 定义 _sha256_file：以流式读取计算输入文件指纹，记录评测真正使用的数据版本。
 def _sha256_file(path):
     # 设置摘要计算器：初始化 SHA-256 内容摘要。

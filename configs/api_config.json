@@ -7,5 +7,13 @@
   "dense_backend": "qdrant",
   "completed_cache_path": "cache/embeddings/f57e042cca31d1d4e4fcc61d84d576d2b6ad4b247c7490d03188c16144fd54c1",
   "collection_name": "nfcorpus_qwen3_8b",
-  "max_concurrent_searches": 1
+  "max_concurrent_searches": 1,
+  "qa": {
+    "enabled": true,
+    "model_name": "deepseek_flash",
+    "review_task": "research_qa",
+    "max_retrieval_rounds": 2,
+    "max_k": 10,
+    "trace_db": "cache/api/requests.sqlite3"
+  }
 }

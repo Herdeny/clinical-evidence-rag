@@ -8,12 +8,34 @@ from pathlib import Path  # 解析显式配置和语料路径。
 from pyexpat import model
 from time import perf_counter  # 单独记录证据检索耗时。
 from types import SimpleNamespace  # 保留已有查询编码接口的进程内复用方式。
+from dotenv import load_dotenv  # 运行时按原入口规则加载客户端凭据。
+from langchain_deepseek import ChatDeepSeek  # API与CLI共用原客户端类型。
+from openai import APIError  # 接口失败与材料不足分别记录。
+from qa_core import answer_evidence_question  # 通用问答不套用选择题或指定标签的提示词。
+from evidence_review import build_evidence_retrieval_graph  # 复用现有检索、评估、改写节点及停止规则。
 from embedding_adapter import build_embedding_model  # 统一模型构造与输出归一化。
 from embedding_cache_io import load_completed_document_embeddings  # 只读复用历史文档快照。
 from embedding_index import prepare_document_embeddings, prepare_qdrant_index  # 共用既有缓存与索引准备。
 from retrieve_bm25 import build_bm25, retrieve_bm25  # 保留原BM25实现。
 from retrieve_core import retrieve, retrieve_qdrant  # 保留原两种稠密后端。
 from retrieve_rrf import retrieve_rrf  # 复用原融合编排。
+
+
+def build_llm(config_dir, model_name, *, env_path):  # 为问答和审查共用客户端构造及公开配置记录。
+    profile_path = config_dir / "llm_profiles.json"  # 读取调用方明确指定的配置目录。
+    profile_bytes = profile_path.read_bytes()  # 只读取一次，解析和内容指纹使用相同字节。
+    llm_profile = json.loads(profile_bytes)[model_name]  # 按现有配置键选择实际模型参数。
+    load_dotenv(env_path, override=False)  # 沿用原入口的环境加载方式，不覆盖已有环境变量。
+    llm = ChatDeepSeek(**llm_profile)  # 每次入口运行创建一个客户端，供整批调用复用。
+    llm_config = {  # 只返回可写入运行记录的公开配置。
+        "config_dir": str(config_dir.resolve()),  # 保留原QA配置目录字段。
+        "profile_name": model_name,  # 保留原QA选择模型配置键的字段名。
+        "llm_profile": llm_profile,  # 保留本次实际使用的公开模型参数。
+        "llm_profile_path": str(profile_path.resolve()),  # 保留配置文件的绝对路径。
+        "llm_profile_sha256": hashlib.sha256(profile_bytes).hexdigest(),  # 记录刚才解析的同一份配置内容。
+    }  # 不将客户端或环境内容放入运行配置。
+    return llm, llm_config  # 业务入口分别使用客户端和可序列化的公共信息。
+
 
 
 def _build_dense_backends(corpus_df, *, config_dir, cache_dir, evidence_path, embedding_model, backends, resources, completed_cache_path=None, collection_name=None, share_query_vectors=False):
@@ -157,3 +179,131 @@ def search_evidence(query, k, *, retrieve_fn, source_id=None):
         "hits": hits,  # 原检索结果，保留正文、来源和定位。
         "latency_ms": latency_ms,  # 本次检索耗时，单位毫秒。
     }
+
+
+def _scope_retriever(retrieve_fn, source_id):
+    """为一次请求固定来源条件，所有补查共用同一限定。"""
+    if not callable(retrieve_fn):
+        raise TypeError('retrieve_fn must be callable')  # 资源应已由应用生命周期准备。
+    if source_id is None:
+        return retrieve_fn  # 无来源限定时使用原接口。
+    if type(source_id) is not str:
+        raise TypeError('source_id must be a string or None')  # 不将数字自动变成来源ID。
+    if not source_id.strip():
+        raise ValueError('source_id is blank')  # 空白不能充当来源身份。
+    from qdrant_client import models  # 来源过滤沿用已经验收的字段及匹配方式。
+    condition = models.FieldCondition(key='source_id', match=models.MatchValue(value=source_id))  # 精确匹配原来源。
+    return partial(retrieve_fn, query_filter=models.Filter(must=[condition]))  # 不修改共享检索器或运行对象。
+
+
+def _unanswered_evidence_result(query, evidence_state):
+    """保存未生成回答的结果，区分业务停止与模型技术失败。"""
+    error, status = None, 'unanswered'  # 无证据或需要澄清不是模型故障。
+    if evidence_state is not None:
+        reason = evidence_state['stop_reason']  # 原图已经记录实际停止原因。
+        if reason == 'evidence_review_error':
+            status = 'error'  # 技术停止不依赖错误文本是否为空。
+            error = evidence_state['review_result']['error']  # 保留评估失败原因。
+        elif reason == 'query_rewrite_error':
+            status = 'error'  # 改写失败同样属于执行错误。
+            error = evidence_state['rewrite_result']['error']  # 保留改写失败原因。
+    return {  # 本阶段没有发生最终问答调用。
+        'original_query': query, 'status': status, 'answer': None,  # 技术失败不作为正常拒答。
+        'usage_metadata': None, 'response_metadata': None, 'raw_response': None,  # 图中的历史用量保留在evidence_state。
+        'error': error,  # 缺证据时不编造接口错误。
+    }
+
+
+def _evidence_qa_api_error_result(query, exc):
+    """最终回答接口未返回消息时保留失败与未知用量。"""
+    return {  # 不将调用失败改写为材料不足。
+        'original_query': query, 'status': 'error', 'answer': None,  # 无有效生成结果。
+        'usage_metadata': None, 'response_metadata': None, 'raw_response': None,  # 没有返回的字段保持未知。
+        'error': f'{type(exc).__name__}: {exc}',  # 内部记录供排障，HTTP层另做稳定错误映射。
+    }
+
+
+def run_evidence_qa(query, k, *, retrieve_fn, llm, source_id=None, agentic_retrieval=False, max_retrieval_rounds=2, review_task='research_qa'):
+    """编排一次证据问答，支持普通检索或已有图的有限补查。"""
+    if type(query) is not str:
+        raise TypeError('query must be a string')  # 不改写调用方的问题类型。
+    if not query.strip():
+        raise ValueError('query is blank')  # 无效问题在检索前拒绝。
+    if type(k) is not int:
+        raise TypeError('k must be an integer')  # 布尔值不作为候选预算。
+    if k < 1:
+        raise ValueError('k must be positive')  # HTTP上限由请求schema约束。
+    if type(agentic_retrieval) is not bool:
+        raise TypeError('agentic_retrieval must be a boolean')  # 不把字符串当作开关。
+    if type(max_retrieval_rounds) is not int:
+        raise TypeError('max_retrieval_rounds must be an integer')  # 初查也占用一轮。
+    if max_retrieval_rounds < 1:
+        raise ValueError('max_retrieval_rounds must be positive')  # 具体服务的最大预算由部署配置约束。
+    if type(review_task) is not str:
+        raise TypeError('review_task must be a string')  # 评估目标按明确枚举选择。
+    if review_task not in ('clinical_decision', 'research_qa', 'label_qa'):
+        raise ValueError('invalid review_task')  # 沿用已有三种评估准则。
+    if review_task == 'label_qa' and source_id is None:
+        raise ValueError('label_qa requires an explicit source_id')  # 不对混合产品材料执行指定标签评估。
+    scoped_retrieve_fn = _scope_retriever(retrieve_fn, source_id)  # 当前请求的来源范围不会泄漏到其他请求。
+    record = {  # 每次请求都创建独立的结果对象。
+        'query': query, 'source_id': source_id, 'agentic_retrieval': agentic_retrieval,  # 保留实际执行选项。
+        'hits': [], 'result': None, 'stop_reason': None,  # 实际证据、回答及停止原因。
+        'retrieve_latency_ms': None, 'qa_latency_ms': None, 'evidence_latency_ms': None,  # 未执行的阶段不补零。
+        'evidence_state': None,  # 普通RAG不伪造图历史。
+    }
+    initial_state = {  # 图使用原问题，每轮状态与其他请求隔离。
+        'query': query, 'retrieval_query': query, 'k': k,  # 初查不改写问题。
+        'retrieval_rounds': 0, 'max_retrieval_rounds': max_retrieval_rounds,  # 总预算包含初查。
+        'hits': [], 'review_result': None, 'rewrite_result': None,  # 尚未取得或评估证据。
+        'retrieval_history': [], 'review_history': [], 'rewrite_history': [],  # 保留所有实际调用及成本。
+        'action': None, 'stop_reason': None,  # 后续由原图决定是否作答。
+    }
+
+    if agentic_retrieval is False:
+        retrieval_result = search_evidence(query, k, retrieve_fn=scoped_retrieve_fn)  # 普通RAG不改写问题或补查。
+        record['hits'] = retrieval_result['hits']  # 保留原检索结果。
+        record['retrieve_latency_ms'] = retrieval_result['latency_ms']  # 仅
+        should_answer = bool(record["hits"])  # 有命中时才调用问答。
+        if should_answer:
+            record["stop_reason"] = None
+        else:
+            record["stop_reason"] = "no_evidence"  # 没有命中时不调用问答。
+    elif agentic_retrieval is True:
+        evidence_graph = build_evidence_retrieval_graph(
+            retrieve_fn=scoped_retrieve_fn,
+            llm=llm,
+            review_task=review_task
+        )
+        evidence_start = perf_counter()
+        final_state = evidence_graph.invoke(
+            initial_state,  # 传入初始状态，图中各节点按需修改。
+            config={"recursion_limit": 3 * max_retrieval_rounds + 1}  # 限制图中递归调用的最大深度。
+        )
+
+        record["evidence_state"] = final_state  # 保留图中所有历史调用和评估结果。
+        record["evidence_latency_ms"] = (perf_counter() - evidence_start) * 1000  # 转换为毫秒。
+        record["hits"] = final_state["hits"]  # 保留最终检索结果
+        record["stop_reason"] = final_state["stop_reason"]  # 图中最终停止原因。
+        record["retrieve_latency_ms"] = sum(round_info["retrieve_latency_ms"] for round_info in final_state["retrieval_history"])  # 累计所有检索轮次的耗时。
+        should_answer = final_state["action"] == "generate"  # 图中最终动作决定是否调用问答。
+
+    if should_answer is False:
+        record["result"] = _unanswered_evidence_result(query, record["evidence_state"])  # 没有生成回答时保留状态。
+    else:
+        qa_start = perf_counter()
+        try:
+            answer_result = answer_evidence_question(
+                query=query,
+                hits=record["hits"],
+                llm=llm
+            )
+            record["result"] = answer_result  # 保留问答结果。
+        except APIError as exc:
+            record["result"] = _evidence_qa_api_error_result(query, exc)  # 保留调用失败信息。
+        finally:
+            record["qa_latency_ms"] = (perf_counter() - qa_start) * 1000  # 转换为毫秒。
+        if record["result"]["status"] == "error":
+            record["stop_reason"] = "answer_generation_error"  # 问答失败时标记技术停止。
+
+    return record  # 返回完整的检索、问答和图状态，供HTTP接口或CLI使用。

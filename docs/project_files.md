@@ -1,5 +1,17 @@
 # 现在应该看哪些文件
 
+**当前成果：QA HTTP与SQLite真实验收通过。** evidence_qa_api_smoke_01完成10请求，普通QA1次回答、图QA1次评估＋1次回答、空来源0模型；3次Flash／10,598 tokens、0judge、0改写。26项固定文件、10个trace日志、原文定位／逐结论引用和3条SQLite原始轨迹已独立核对，accepted见同前缀_acceptance.json。首轮充分，真实未触发补查；生成材料相同（图分数为RRF、不入提示），两组回答均partial，不报告准确率或补查提升。英文输入输出中文及评估／回答语义分别增补ENG-029／035，不修改原结果或追加模型调用。
+
+用户两个核心函数保持；api.py提供搜索／QA／生命周期及记录，retrieval_service共用LLM和索引并编排普通／图QA，retrieval_results_io新增SQLite写入原始消息与完整历史，run_benchmark_eval导入共用构造并保持旧业务。README已补实际接口用法与预算，本阶段集中提交同步；服务退出尚未观察，不代用户停止。下一阶段检查报告上传与现有抽取的服务接线，PDF精确定位／跨源／应用Docker／最终公开留出仍未完成。下面为此前准备记录，当前以本段为准。
+
+**当前：两个业务函数已通过，HTTP与SQLite配套等待真实联调。** 用户完成qa_core.answer_evidence_question及retrieval_service.run_evidence_qa；13条业务固定响应路径通过。api.py新增POST /api/v1/qa，lifespan共用一次LLM与索引，普通／有限补查、逐结论引用、缺口、每轮长度校验和成本记录已接。原build_llm移到retrieval_service共用，CLI及保存参数风格保持；retrieval_results_io新增标准库SQLite轨迹保存，cache/api/requests.sqlite3按trace_id保存原始消息与完整业务历史。02离线HTTP／SQLite检查通过，0真实模型或API调用。
+
+用户下一步执行results/evidence_qa_api_smoke_01_source_snapshot/user_terminal_command.sh：先--serve，启动完成后另一终端--check。沿用Qwen8B／Qdrant／DeepSeek Flash，用同一个NFCorpus公开dev查询联调普通／有限补查，最多5次Flash、无judge，10个HTTP请求；本轮不是准确率评测。26项固定文件、SQLite原件导出和已有结果保护已准备，尚未执行或提交。具体变动及记录见PROJECT_CONTEXT首节、evidence_qa_http_validation_02.json和evidence_qa_api_smoke_01_preparation.json。下面为原任务历史。
+
+**最新代码复查：两处主体已写出，待修3处。** 删除qa_core.py未使用且实际ImportError的mistralai.Chat导入；run_evidence_qa汇总历史应读retrieve_latency_ms，调用回答函数应传hits关键字。if/else加末尾统一返回可保留。修正后再进行离线业务检查和HTTP接线，尚无新模型调用或提交；下方为此前任务准备记录。
+
+**当前待写两个核心函数。** 在qa_core.py填写answer_evidence_question：一次依据材料生成逐结论引用的开放式回答；在retrieval_service.py填写run_evidence_qa：普通RAG或原LangGraph有限补查，再决定生成／澄清／停止。输入检查、中文提示词、EvidenceClaim／EvidenceAnswer、结构及ID检查、每请求来源绑定和失败格式已准备，两个函数仍为NotImplementedError。原选择题／说明书业务AST保持，现有检索API不改；新HTTP问答尚未接入。准备核对见results/evidence_qa_service_preparation_01.json，无真实调用，本阶段未提交。具体参数、字典与顺序见PROJECT_CONTEXT首节及本轮聊天任务，不要求猜内部变量。
+
 **当前服务化成果：真实检索HTTP验收已通过。** 用户完成retrieval_service.search_evidence和api.create_app内search；CLI共用资源构造，api.py提供schema／lifespan／健康／就绪／搜索，configs/api_config.json复用NFCorpus／Qwen8B／Qdrant及完整文档向量缓存。用户执行retrieval_api_smoke_01的9请求全部符合约定；18项固定文件、原文来源定位、trace日志及单次模型初始化均核对，0 LLM调用。验收results/retrieval_api_smoke_01_acceptance.json为accepted，原始validation／responses／logs保留；没有重新加载模型或重跑benchmark。README已补启动／调用和实际能力边界，本阶段集中同步。
 
 复核时真实服务尚未退出、资源统计未写完，用户可在启动终端Ctrl+C关闭；只把先前离线模拟的生命周期关闭称已测。下一阶段沿现有业务接医学QA／证据图及后续报告接口，SQLite／完整应用Docker／最终MIRAGE仍未完成。软件接线报告service_layer_software_validation_01.json、参考研究service_layer_research_01.json和历史准备态保留。下面Qdrant阶段已fed01f9同步，不重跑。
@@ -151,7 +163,7 @@ PubMedQA开发池已由用户亲自准备并通过实际核查：固定原作者
 | 根目录文件 | 职责 | 代码来源 |
 | --- | --- | --- |
 | retrieval_service.py | CLI／HTTP共用检索资源构造；search_evidence负责来源限定、搜索及耗时 | 助手抽取公共构造；用户编排搜索 |
-| api.py | HTTP schema、lifespan、健康／就绪、错误协议及完整搜索响应 | 助手协议配套；用户连接搜索响应 |
+| api.py | HTTP搜索／证据QA、lifespan及SQLite轨迹；真实10请求和原件回查通过 | 助手协议配套；用户连接搜索响应 |
 | retrieve_core.py | NumPy点积Top-K与Qdrant查询，统一返回原证据ID、正文和定位；数据库迁移及持久化已实测 | 用户核心；助手格式检查 |
 | retrieve_bm25.py | 分词、BM25 构建与检索 | 用户 |
 | retrieve_rrf.py | 多路排名融合与统一查询编排，12项合成检查通过；CLI已接入 | 用户 |

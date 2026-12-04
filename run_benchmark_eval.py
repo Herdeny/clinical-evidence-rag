@@ -6,19 +6,17 @@ from contextlib import ExitStack  # 在流式保存结束后关闭整批共用�
 from pyexpat import model
 from urllib import parse
 
-from dotenv import load_dotenv  # 沿用项目环境加载方式。
 from pathlib import Path
 import pandas as pd
 import httpx  # OCR专用接口与聊天模型调用分别管理。
 from functools import partial  # 为现有批量入口绑定资源和评分参数。
-from langchain_deepseek import ChatDeepSeek  # 创建整批共用的客户端。
 
 from benchmark_data import load_beir_dataset, load_mirage_dataset, load_fdarxbench_split, load_medrepbench_dataset  # 原生数据各自使用明确的读取协议。
 from benchmark_eval import evaluate_beir_retrieval, evaluate_query_rewrite_retrieval, evaluate_multiple_choice, evaluate_label_answers, evaluate_medrepbench_extraction  # 按任务选择已有评分函数。
 from evidence_review import iter_answer_reviews, iter_answer_revisions, build_evidence_retrieval_graph  # 复用原审查、修订及证据检索图。
 from retrieval_results_io import save_beir_results, save_qa_results, save_answer_review_results, save_answer_revision_results, save_report_extraction_results, _sha256_file  # 共用流式保存及输入摘要。
 from retrieve_bm25 import load_lucene_bm25, retrieve_lucene_bm25, build_bm25_by_source, retrieve_bm25_by_source  # 复用已完成的来源内索引与检索。
-from retrieval_service import build_retriever, _build_dense_backends  # CLI与HTTP共用资源装配，不复制检索实现。
+from retrieval_service import build_retriever, _build_dense_backends, build_llm  # CLI与HTTP共用资源装配，不复制检索实现。
 from qa_core import iter_question_answers, iter_label_answers  # 选择题与说明书开放式问答使用各自的生成接口。
 from report_extraction import iter_report_extractions, iter_report_revalidations, grade_report_extraction, _index_report_extractions, REPORT_GRADE_NORMALIZATION_POLICY, _cached_report_ocr, _ocr_cache_location  # 共用原响应、缓存及来源身份。
 
@@ -30,20 +28,6 @@ def check_output_paths(result_dir, run_names):  # 在读取数据或加载模型
                 raise FileExistsError(output_path)  # 保留具体冲突路径，供调用方更换运行编号。
 
 
-def build_llm(config_dir, model_name, *, env_path):  # 为问答和审查共用客户端构造及公开配置记录。
-    profile_path = config_dir / "llm_profiles.json"  # 读取调用方明确指定的配置目录。
-    profile_bytes = profile_path.read_bytes()  # 只读取一次，解析和内容指纹使用相同字节。
-    llm_profile = json.loads(profile_bytes)[model_name]  # 按现有配置键选择实际模型参数。
-    load_dotenv(env_path, override=False)  # 沿用原入口的环境加载方式，不覆盖已有环境变量。
-    llm = ChatDeepSeek(**llm_profile)  # 每次入口运行创建一个客户端，供整批调用复用。
-    llm_config = {  # 只返回可写入运行记录的公开配置。
-        "config_dir": str(config_dir.resolve()),  # 保留原QA配置目录字段。
-        "profile_name": model_name,  # 保留原QA选择模型配置键的字段名。
-        "llm_profile": llm_profile,  # 保留本次实际使用的公开模型参数。
-        "llm_profile_path": str(profile_path.resolve()),  # 保留配置文件的绝对路径。
-        "llm_profile_sha256": hashlib.sha256(profile_bytes).hexdigest(),  # 记录刚才解析的同一份配置内容。
-    }  # 不将客户端或环境内容放入运行配置。
-    return llm, llm_config  # 业务入口分别使用客户端和可序列化的公共信息。
 
 
 
@@ -326,7 +310,7 @@ def main_qa(config_dir, benchmark_path,
         evidence_graph = None  # 普通Top-K及全标签不构造图。
         if agentic_retrieval:  # 节点、索引及运行时客户端均整批复用。
             evidence_graph = build_evidence_retrieval_graph(retrieve_fn=retrieve_for_query, llm=llm, rrf_constant=60, review_task="label_qa", pass_query_id=True)  # 图状态携带题号，检索文本仍是原问题或缺口查询。
-        source_files = ("benchmark_data.py", "qa_core.py", "benchmark_eval.py", "run_benchmark_eval.py", "retrieval_results_io.py", "retrieve_bm25.py")  # 所有标签条件共用的运行模块。
+        source_files = ("benchmark_data.py", "qa_core.py", "benchmark_eval.py", "run_benchmark_eval.py", "retrieval_service.py", "retrieval_results_io.py", "retrieve_bm25.py")  # 包括共用客户端构造所在模块。
         if agentic_retrieval: source_files += ("evidence_review.py", "query_rewrite.py", "retrieve_rrf.py")  # 补充影响评估、查询和最终排名的实际源码。
         config = {  # 固定数据、两种材料条件、生成与判分配置及实际源码身份。
             **data_config, **llm_config, "dataset_name": "FDARxBench", "dataset_format": dataset_format, "qa_format": "label_open_ended",  # 原生开放式结果不按选择题解释。
@@ -481,11 +465,12 @@ def main_qa(config_dir, benchmark_path,
             "qa_core.py",  # 单题生成及批量迭代。
             "benchmark_eval.py",  # 离线评分规则。
             "run_benchmark_eval.py",  # 本次运行入口。
+            "retrieval_service.py",  # 共用聊天客户端构造。
             "retrieval_results_io.py",  # 流式保存和用量汇总。
             "retrieve_bm25.py"
         )  # 源码均位于项目根目录。
         if method in ("dense", "rrf") and mode == "rag":
-            source_files += ("retrieve_core.py", "embedding_index.py", "embedding_cache_io.py", "embedding_adapter.py", "retrieval_service.py")  # 固定实际稠密后端和向量来源处理源码。
+            source_files += ("retrieve_core.py", "embedding_index.py", "embedding_cache_io.py", "embedding_adapter.py")  # 固定实际稠密后端和向量来源处理源码。
         if agentic_retrieval:
             source_files += ("evidence_review.py", "query_rewrite.py", "retrieve_rrf.py")  # 补充影响证据图、定向查询及融合行为的源码身份。
 
@@ -598,6 +583,7 @@ def main_answer_review(config_dir, answers_path, *, model_name, task=None, limit
     source_files = (  # 记录本轮实际使用的源码。
     "evidence_review.py",  # 单题审查和批量迭代。
     "run_benchmark_eval.py",  # 本轮入口。
+    "retrieval_service.py",  # 共用客户端构造及公开模型配置。
     "retrieval_results_io.py",  # 流式保存和统计。
 )  # 在开始审查前计算这些文件的指纹。
     if reviews_path is not None: source_files += ("qa_core.py", "benchmark_data.py", "benchmark_eval.py")  # 修订额外涉及生成、题库读取和评分，完整记录其源码身份。
@@ -802,7 +788,7 @@ def main_report_extraction(config_dir, source_dir, *, model_name, limit=None, ru
         "input_sha256": input_sha256,
         "source_sha256": {
             name: _sha256_file(root / name)
-            for name in ("benchmark_data.py", "benchmark_eval.py", "report_extraction.py", "qa_core.py", "retrieval_results_io.py", "run_benchmark_eval.py")
+            for name in ("benchmark_data.py", "benchmark_eval.py", "report_extraction.py", "qa_core.py", "retrieval_results_io.py", "run_benchmark_eval.py", "retrieval_service.py")  # 包括当前共用的聊天客户端构造。
         },
     }
     if input_mode == "ocr":

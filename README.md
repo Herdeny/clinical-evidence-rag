@@ -21,7 +21,7 @@
 
 ---
 
-> **当前阶段 · 2026-12-05**：已完成23,898,701条MedRAG/PubMed的Lucene索引及LangGraph有限补查链路。FDARxBench已适配699份有效说明书、32,245段及17,207题：项目开发3,696题上，普通Top-10问答83.82%，带评估的1轮／最多2轮检索为83.79%／86.96%，全标签对照90.91%。2轮相对1轮净增加117题、总tokens增加17.29%；改善主要集中于引入新段落的问题，仍保留退步与离线判分波动。PubMedQA 500题补查无净收益。MedRepBench报告图像对照已实测：可读686份上，图片直读／OCR原文的LLM五字段平均召回80.07%／55.37%，保留图片直读默认及OCR负结果。FastAPI检索接口已完成真实Qwen／Qdrant的9项HTTP验收，模型单次装配、来源过滤、原文定位和请求追踪通过。产品识别、三源核对、PDF报告、字段精确定位、医学QA接口、SQLite及MIRAGE最终对标仍待完成。
+> **当前阶段 · 2026-12-05**：已完成23,898,701条MedRAG/PubMed的Lucene索引及LangGraph有限补查链路。FDARxBench已适配699份有效说明书、32,245段及17,207题：项目开发3,696题上，普通Top-10问答83.82%，带评估的1轮／最多2轮检索为83.79%／86.96%，全标签对照90.91%。2轮相对1轮净增加117题、总tokens增加17.29%；改善主要集中于引入新段落的问题，仍保留退步与离线判分波动。PubMedQA 500题补查无净收益。MedRepBench报告图像对照已实测：可读686份上，图片直读／OCR原文的LLM五字段平均召回80.07%／55.37%，保留图片直读默认及OCR负结果。FastAPI检索及开放式证据QA、SQLite轨迹均已真实联调；QA的10个HTTP请求共3次Flash调用、10,598 tokens，逐结论引用、请求追踪与原始响应保存通过。本例首轮充分、未触发补查，不作为准确率或补查收益。产品识别、三源核对、PDF报告、字段精确定位、报告接口及MIRAGE最终对标仍待完成。
 
 <a id="overview"></a>
 
@@ -57,7 +57,8 @@
 | **报告图像字段抽取** | 完整818条已实测：可读686图作者协议61.72%；判分提示更新后44失败，零API格式重校验恢复35、保留9；原响应及LLM判断不改，修改事件与成本可回查 | [报告抽取](report_extraction.py) · [实测与评价限制](docs/benchmark_scope.md#medrepbench-offline-revalidation-result) |
 | **OCR原文与区域溯源** | 完整818对照已实测；77截断／27空返回、位置解析与LLM错误独立归因，可读字段召回低于图片直读，保留负结果；布局框不作字段定位准确率 | [报告解析](report_extraction.py) · [完整对照](docs/benchmark_scope.md#medrepbench-ocr-818-result) |
 | **向量缓存与恢复** | 按数据及模型配置识别缓存，分批提交，支持中断后继续编码 | [编码编排](embedding_index.py) · [缓存 I/O](embedding_cache_io.py) |
-| **共享检索服务与HTTP接口** | CLI／HTTP共用资源构造；FastAPI生命周期单次加载Qwen8B、复用Qdrant，支持来源过滤、严格参数校验、trace及健康／就绪检查；9个真实HTTP请求验收通过 | [共享服务](retrieval_service.py) · [API入口](api.py) · [部署配置](configs/api_config.json) |
+| **共享服务与HTTP问答** | CLI／HTTP共用资源；FastAPI单次装配Qwen8B／Qdrant／LLM，检索与普通／有限补查QA均已联调，按结论保留引用、缺口和调用成本 | [共享服务](retrieval_service.py) · [API入口](api.py) · [配置](configs/api_config.json) |
+| **SQLite请求轨迹** | 按trace_id保存原始AIMessage、完整执行历史及运行身份；本轮3条真实QA轨迹与HTTP／日志逐值核对，错误与中断保存通过离线检查 | [轨迹保存](retrieval_results_io.py) · [问答核心](qa_core.py) |
 | **可回查的离线实验** | 保存逐题排名、原始问题、配置、指标、用量及运行记录，分别分析漏检与排序变化 | [评测核心](benchmark_eval.py) · [实测报告](docs/nfcorpus_retrieval_baselines.md) |
 
 当前实验表明，**模型更大、增加 RRF 或增加改写，都需要在固定条件下验证**。例如，当前 BGE 重排降低了强 Dense 基线的排序指标，通用查询改写的收益也很小；这些负向结果与有效结果一起保留。
@@ -87,7 +88,7 @@ flowchart TD
     E --> O["逐题结果＋指标＋配置与来源记录"]
 ```
 
-**当前医学QA链路**：普通RAG直接检索后作答；可选证据图先评估，必要时按缺口再查一次、融合原始排名并重新评估。每题预算包含初查，重复查询、无新增证据或预算耗尽明确停止，保留实际查询、原始排名与各阶段成本。PubMedQA选择题分支只有generate才调用QA，clarify／stop及技术错误均保存轨迹；500题未证明补查净收益。说明书分支由图管理给定标签内的取材，停止取材后仍按最终实际段落执行一次回答，由回答函数合法作答或拒答；3,696题预算对照已完成。报告字段到下游证据链的接线、交互式追问、跨来源工具及医学QA服务接口仍待完成；独立检索HTTP接口已通过功能验收。下图展示PubMedQA分支。
+**当前医学QA链路**：普通RAG直接检索后作答；可选证据图先评估，必要时按缺口再查一次、融合原始排名并重新评估。每题预算包含初查，重复查询、无新增证据或预算耗尽明确停止，保留实际查询、原始排名与各阶段成本。PubMedQA选择题分支只有generate才调用QA，clarify／stop及技术错误均保存轨迹；500题未证明补查净收益。说明书分支由图管理给定标签内的取材，停止取材后仍按最终实际段落执行一次回答，由回答函数合法作答或拒答；3,696题预算对照已完成。检索与开放式证据QA已通过HTTP功能验收，CLI与HTTP共用检索及模型构造，调用原始响应按trace_id写入SQLite；报告字段到下游证据链、交互式追问及跨来源工具仍待完成。下图展示PubMedQA分支。
 
 ```mermaid
 flowchart TD
@@ -113,13 +114,13 @@ flowchart TD
 | 数据解析 | requests、BeautifulSoup、pypdf、XML、JSONL；报告图像直读与DeepSeek OCR对照 | PDF报告输入、字段精确位置与下游证据判断 |
 | 检索与排序 | NumPy、rank-bm25、完整PubMed Lucene索引；BGE／Qwen3；Qdrant持久化Dense已在NFCorpus实测 | 医学来源类型、地区、适用场景过滤；大语料Dense验证 |
 | LLM 与流程 | LangChain、DeepSeek、Pydantic；LangGraph 证据评估、有限补查、答案审查与修订 | 文献问答评估目标校正、交互式追问与跨来源工具 |
-| 运行与交付 | Python CLI、缓存、逐题记录；Qdrant Docker；FastAPI检索接口与真实HTTP验收 | 医学QA／报告接口、SQLite记录、完整应用Docker交付 |
+| 运行与交付 | Python CLI、缓存、逐题记录；Qdrant Docker；FastAPI检索／证据QA及SQLite原始轨迹 | 报告接口、运行记录查询、完整应用Docker交付 |
 
 <a id="quickstart"></a>
 
 ## 🚀 快速开始
 
-当前交付入口包括 **CLI 检索与医学QA评测，以及 FastAPI 证据检索服务**。以下命令用于已配置依赖的 Python 3.12 开发环境；本地已验证的环境名为 `all-in-rag`。主要依赖包括 pandas、NumPy、rank-bm25、pytrec-eval、PyTorch、Sentence Transformers、langchain-huggingface、langchain-deepseek 和 tqdm。完整依赖锁定与开箱部署属于后续交付项。
+当前交付入口包括 **CLI 检索与医学QA评测，以及 FastAPI 证据检索与问答服务**。以下命令用于已配置依赖的 Python 3.12 开发环境；本地已验证的环境名为 `all-in-rag`。主要依赖包括 pandas、NumPy、rank-bm25、pytrec-eval、PyTorch、Sentence Transformers、langchain-huggingface、langchain-deepseek 和 tqdm。完整依赖锁定与开箱部署属于后续交付项。
 
 ### 1. 获取代码与准备数据
 
@@ -198,9 +199,11 @@ CT 任务使用原 [run_retrieval_eval.py](run_retrieval_eval.py)，已增量支
 
 **报告图像对照已完成。** 同686份可读报告、同Flash／Pro配置及判分规则，图片直读与OCR原文的LLM五字段平均召回为80.07%／55.37%，作者精确规则对照61.72%／42.64%。OCR的77截断与27空返回使104份未调用字段模型；双方均成功的同题子集仍下降。当前保留图片直读默认，OCR作为可替换对照与布局来源；完整818分母、失败原文、来源缓存及成本均保留，不报缺少gold的CER／字段框准确率。[完整结果及范围](docs/benchmark_scope.md#medrepbench-ocr-818-result)
 
-### 5. 启动证据检索HTTP服务
+### 5. 启动检索与证据问答HTTP服务
 
 [服务配置](configs/api_config.json)指定语料、模型、数据库集合及完整文档向量缓存。当前已验收配置为NFCorpus的3,633篇文档、Qwen3-Embedding-8B和`nfcorpus_qwen3_8b`集合；在其他机器上先准备相应数据、模型、Qdrant及匹配缓存，再调整这些路径。已验证FastAPI 0.165.0、Uvicorn 0.54.0、Pydantic 2.14.3和httpx 0.28.1；完整环境锁定仍待交付。
+
+当前配置启用QA，沿用项目`.env`中的`DEEPSEEK_API_KEY`；`qa.model_name`选择已有模型配置，`qa.enabled=false`可仅提供检索服务。离线环境变量只约束本地Embedding加载，QA仍调用DeepSeek API。
 
 ```bash
 # 从项目缓存离线启动单进程服务，启动时统一加载模型和索引资源。
@@ -224,8 +227,28 @@ curl --fail -X POST http://127.0.0.1:8000/api/v1/search \
 | `GET /api/v1/health` | 返回进程存活状态 |
 | `GET /api/v1/ready` | 核对实际Qdrant索引身份与数量 |
 | `POST /api/v1/search` | 接收`query`、`k`（默认5，1～100）及可选`source_id`，返回原文、来源和定位 |
+| `POST /api/v1/qa` | 复用查询字段；默认普通RAG，可用`agentic_retrieval`开启评估与有限补查，返回结论、证据、缺口及实际调用用量 |
 
-响应保留`trace_id`、`corpus_id`、`query`、`hits`和`latency_ms`；请求标识同时写入`X-Trace-ID`与结构化日志。实际9请求验收覆盖来源过滤、缺失来源空结果、严格422校验、错误后的恢复和原文回查，初始化日志只有一次，未调用LLM。该验收检查检索接口功能；检索质量仍按下方公开开发集协议评价。退出服务时按Ctrl+C。
+响应保留`trace_id`、`corpus_id`、`query`、`hits`和`latency_ms`；请求标识同时写入`X-Trace-ID`与结构化日志。此前纯检索的9请求验收覆盖来源过滤、缺失来源空结果、严格422校验、错误后的恢复和原文回查，初始化日志只有一次，未调用LLM。该验收检查检索接口功能；检索质量仍按下方公开开发集协议评价。退出服务时按Ctrl+C。
+
+问答请求示例使用NFCorpus的公开查询：
+
+```bash
+# 普通RAG；沿用已启动服务的模型与索引，实际调用Flash。
+curl --fail -X POST http://127.0.0.1:8000/api/v1/qa \
+  -H 'Content-Type: application/json' \
+  -d '{"query":"Why Deep Fried Foods May Cause Cancer","k":5}'
+# 同一问题开启有限补查；总轮数包含初查。
+curl --fail -X POST http://127.0.0.1:8000/api/v1/qa \
+  -H 'Content-Type: application/json' \
+  -d '{"query":"Why Deep Fried Foods May Cause Cancer","k":5,"agentic_retrieval":true,"max_retrieval_rounds":2}'
+```
+
+QA当前部署预算为最多10条最终证据、最多2轮检索；通过[配置](configs/api_config.json)明确选择模型、评估目标及预算，HTTP请求不能更换客户端或数据库集合。回答采用`answer_status`（answered／partial／insufficient）、逐条`claims`及`limitations`；每条claim有自己的证据ID，身份可查不等于医学蕴含已经独立验证。图要求澄清或停止时不调用最终回答，缺条件、缺证据及技术错误分别返回；输入／预算错误422，模型或输出校验失败502，资源忙碌或问答关闭503。
+
+实际`evidence_qa_api_smoke_01`完成10个请求，普通QA一次回答、图模式一次评估加一次回答，空来源无模型调用：共3次Flash、输入8,515／输出2,083／总10,598 tokens，无judge。两组最终生成材料相同，图模式首轮已充分、实际没有改写或第二轮检索；两次生成均返回partial，本次不报告准确率或补查收益。两轮补查及失败分支通过固定本地响应检查，后续质量仍需公开任务完整评测。
+
+每个实际QA请求按`trace_id`写入`cache/api/requests.sqlite3`的`qa_traces`表，包含原始模型消息、完整业务结果、来源配置、源码身份和逐调用用量。失败和部分执行同样保留已发生调用，不将未知用量补零；原始消息不进入公开HTTP日志。该库是本地运行数据，克隆仓库不包含数据库或模型原件。
 
 <a id="evaluation"></a>
 
@@ -450,8 +473,8 @@ NFCorpus 使用其配套文档和 qrels；MedRAG/PubMed按固定作者快照准�
 
 ```text
 clinical-evidence-rag/
-├── api.py                        # FastAPI生命周期、检索及健康／就绪接口
-├── retrieval_service.py          # CLI与HTTP共用资源构造和证据搜索
+├── api.py                        # FastAPI检索／QA、生命周期及请求追踪
+├── retrieval_service.py          # 共用资源构造、搜索及开放式QA编排
 ├── retrieve_core.py              # NumPy与Qdrant Dense检索
 ├── retrieve_bm25.py               # BM25 分词、构建与检索
 ├── retrieve_rrf.py                # RRF 融合及检索编排
@@ -497,7 +520,7 @@ clinical-evidence-rag/
 | 🚧 | 用药与跨来源任务 | 给定标签内位置检索、问答／拒答及补查对照已完成；正确产品识别与三源核对待完成 |
 | 🚧 | 报告多模态对照 | 图像直读／OCR对照已实测；电子 PDF、精确字段位置及下游判断待完成 |
 | ⬜ | MIRAGE 全量对标 | 完成 7,663 题，比较无检索、基础 RAG 与改进 RAG，报告质量和成本 |
-| 🚧 | 服务与可复现交付 | Qdrant与FastAPI检索接口已实测；医学QA／报告接口、SQLite、完整应用Docker与依赖锁定待完成 |
+| 🚧 | 服务与可复现交付 | Qdrant、FastAPI检索／证据QA及SQLite轨迹已实测；报告接口、完整应用Docker与依赖锁定待完成 |
 
 <a id="limitations"></a>
 
@@ -505,7 +528,7 @@ clinical-evidence-rag/
 
 项目正式评测只采用可核查的公开benchmark，既有合成CT题已退出评测、仅保留历史。尚无临床有效性结论；通用检索排序成绩不能替代医学判断、引用支持率或临床评估。MIRAGE五上游公开声明已逐项核查，范围和归属条件见[基准记录](docs/benchmark_scope.md#mirage五个上游的发布条件与划分)；独立开发池及500题无检索基线已完成，最终7663题全量对照尚未完成。
 
-历史说明书、论文及多源解析原型保留，自建v3语料已退出当前检索路线；用药已完成给定标签内检索、问答及有限补查开发对照，尚未实现产品身份消歧或跨来源核对。引用ID来自输入只证明身份可查，不证明每条医学主张受到支持。报告图像直读／OCR已有公开数据对照，PDF报告、字段精确定位及报告到证据链仍待完成。检索HTTP服务已通过真实验收；临床专项、医学QA／报告接口、Web工作台和一键部署仍在路线图中。
+历史说明书、论文及多源解析原型保留，自建v3语料已退出当前检索路线；用药已完成给定标签内检索、问答及有限补查开发对照，尚未实现产品身份消歧或跨来源核对。引用ID来自输入只证明身份可查，不证明每条医学主张受到支持。报告图像直读／OCR已有公开数据对照，PDF报告、字段精确定位及报告到证据链仍待完成。检索与开放式证据QA的HTTP功能、SQLite轨迹已通过真实验收；新开放式QA未开展独立准确率评价，临床专项、报告接口、Web工作台和一键部署仍在路线图中。
 
 第三方文本按各自来源条件使用。PMC 按既定许可筛选；DailyMed 产品标签与 ACR 等资料的获取、使用和再分发条件分别核查。代码可见、页面可访问和材料可公开分发是不同事项，详见[数据使用条件记录](docs/medical_corpus_v3_research.md)。
 

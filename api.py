@@ -1,7 +1,7 @@
 """证据检索HTTP入口；模型和连接由应用生命周期统一管理。"""
 
 import argparse  # 沿用项目--config命令行风格。
-from contextlib import ExitStack, asynccontextmanager  # 将资源关闭绑定到应用退出。
+from contextlib import AsyncExitStack, asynccontextmanager  # 同步连接与异步客户端均在退出时关闭。
 import hashlib  # 保存实际服务配置的内容身份。
 import json  # 读取公开配置并输出结构化请求日志。
 import logging  # 使用服务器已有日志通道。
@@ -10,6 +10,7 @@ from threading import BoundedSemaphore  # 限制共享编码模型的同时在�
 from time import perf_counter  # 请求整体耗时与检索耗时分开。
 from typing import Any, Literal  # 定义明确的请求和响应合同。
 from uuid import uuid4  # 每个HTTP请求分配独立追踪标识。
+from types import SimpleNamespace  # 为同步结构化调用附加本请求的用量记录。
 import httpx  # 识别实际依赖连接失败。
 from fastapi import FastAPI, HTTPException, Request  # 请求解析和HTTP接口。
 from fastapi.exceptions import RequestValidationError  # 请求格式错误使用422状态。
@@ -19,9 +20,22 @@ from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedR
 from starlette.exceptions import HTTPException as StarletteHTTPException  # 统一404等HTTP错误格式。
 import uvicorn  # 单进程承载当前共享模型。
 from benchmark_data import load_retrieval_corpus  # 仅加载正文，不读取queries或qrels。
-from retrieval_service import build_retriever, search_evidence  # HTTP与CLI使用同一业务构造和检索实现。
+from retrieval_service import build_retriever, build_llm, search_evidence, run_evidence_qa  # HTTP与CLI共用资源和业务。
+from qa_core import EvidenceAnswer  # 开放式回答按结论保留引用。
+from retrieval_results_io import prepare_api_trace_store, save_api_trace, _sha256_file  # 轨迹记录对应实际源码及配置。
 
 logger = logging.getLogger('uvicorn.error')  # 请求日志不包含问题或报告正文。
+
+
+class QAConfig(BaseModel):
+    """问答的客户端选择与单次请求预算。"""
+    model_config = ConfigDict(strict=True, extra='forbid')  # 拼错预算字段不能静默生效。
+    enabled: bool = False  # 未启用时不读取模型凭据或创建客户端。
+    model_name: StrictStr = 'deepseek_flash'  # 沿用已有公开模型配置键。
+    review_task: Literal['clinical_decision', 'research_qa', 'label_qa'] = 'research_qa'  # 部署时选择评估目标。
+    max_retrieval_rounds: int = Field(default=2, ge=1, le=2)  # 当前接口最多初查加一次补查。
+    max_k: int = Field(default=10, ge=1, le=100)  # 问答上下文预算独立于纯检索上限。
+    trace_db: StrictStr = 'cache/api/requests.sqlite3'  # 原始模型响应留在本地数据库，不写进公开日志。
 
 
 class APIConfig(BaseModel):
@@ -36,6 +50,7 @@ class APIConfig(BaseModel):
     completed_cache_path: StrictStr | None = None  # 显式复用旧矩阵的来源身份。
     collection_name: StrictStr | None = None  # 不从HTTP请求改变数据库集合。
     max_concurrent_searches: int = Field(default=1, ge=1)  # 当前单GPU模型默认串行接收检索任务。
+    qa: QAConfig = Field(default_factory=QAConfig)  # 原检索配置省略此项仍可使用。
 
 
 class SearchRequest(BaseModel):
@@ -73,12 +88,66 @@ class SearchResponse(BaseModel):
     latency_ms: float = Field(ge=0, allow_inf_nan=False)  # 只记录业务检索调用耗时。
 
 
+class QARequest(SearchRequest):
+    """复用检索字段，附加是否评估与补查及总轮数预算。"""
+    agentic_retrieval: bool = False  # 默认普通RAG，只执行一次最终回答。
+    max_retrieval_rounds: int = Field(default=2, ge=1, le=2)  # 总轮数包含初查。
+
+
+class QAResponse(BaseModel):
+    """返回实际结论、证据、缺口与调用记录。"""
+    model_config = ConfigDict(strict=True, extra='forbid')  # 不直接暴露内部原始模型消息。
+    trace_id: StrictStr  # 对应日志及响应头。
+    corpus_id: StrictStr  # 当前实际检索语料。
+    query: StrictStr  # 原问题。
+    status: Literal['ok', 'unanswered']  # 技术失败走HTTP错误响应。
+    answer: EvidenceAnswer | None  # 未生成时保持空值。
+    hits: list[EvidenceHit]  # 最终使用的原文及定位。
+    stop_reason: StrictStr | None  # 无证据、需澄清或预算耗尽分别保留。
+    clarification_questions: list[str]  # 来自当前可用评估的病例条件缺口。
+    missing_evidence: list[str]  # 来自当前可用评估的证据缺口。
+    retrieval_rounds: int = Field(ge=1, le=2)  # 实际执行轮数。
+    model_calls: list[dict[str, Any]]  # 本次各阶段实际调用、用量及耗时。
+    latency_ms: dict[str, float | None]  # 检索、生成与整图分别计时，不相加重复计算。
+
+
+class _RequestLLM:
+    """同步模型调用的请求级观察器，共用原客户端。"""
+    def __init__(self, llm, calls, raw_calls):
+        self.llm, self.calls, self.raw_calls = llm, calls, raw_calls  # 公开用量和内部原始响应分别保留。
+
+    def with_structured_output(self, *, schema, method, include_raw):
+        stage = {'EvidenceAnswer': 'answer', 'EvidenceReview': 'evidence_review', 'RewriteResult': 'query_rewrite'}[schema.__name__]  # 对齐现有三个模型阶段。
+        runnable = self.llm.with_structured_output(schema=schema, method=method, include_raw=include_raw)  # 不更换原schema或提示词。
+        def invoke(messages):
+            call = {'stage': stage, 'response_received': False, 'usage_metadata': None, 'error_type': None, 'latency_ms': None}  # 未知用量不补零。
+            self.calls.append(call)  # 异常路径也保留已进入调用的事实。
+            raw_call = {'call': call, 'raw_response': None, 'error': None}  # 原始消息只写入本地轨迹。
+            self.raw_calls.append(raw_call)  # 即使图后续失败也能回查已发生调用。
+            start = perf_counter()  # 每次实际invoke分别计时。
+            try:
+                response = runnable.invoke(messages)  # 仍执行原模型封装的一次调用。
+                call['response_received'] = True  # 收到返回不等于医学正确或引用校验通过。
+                call['usage_metadata'] = getattr(response['raw'], 'usage_metadata', None)  # 解析失败仍保存已知成本。
+                raw_call['raw_response'] = response['raw'].model_dump(mode='json') if response['raw'] is not None else None  # 原始工具参数可用于离线排错。
+                return response  # 原生成和图节点继续进行自己的解析与校验。
+            except Exception as exc:
+                call['error_type'] = type(exc).__name__  # 记录类别，不回显异常中的输入或凭据。
+                raw_call['error'] = str(exc)  # 内部诊断文本不进入公开HTTP响应。
+                raise  # 不修改业务的异常类型和处理方式。
+            finally:
+                call['latency_ms'] = (perf_counter() - start) * 1000  # 失败调用也有耗时。
+        return SimpleNamespace(invoke=invoke)  # 只适配现有业务使用的同步invoke接口。
+
+
 def _error_response(request, status_code, code, message, *, details=None):
     trace_id = getattr(request.state, 'trace_id', str(uuid4()))  # 非常规错误路径也保留关联标识。
     error = {'code': code, 'message': message, 'trace_id': trace_id}  # 不把内部异常或文件路径返回客户端。
     logger.warning(json.dumps({'event': 'http_error', 'trace_id': trace_id, 'path': request.url.path, 'status_code': status_code, 'code': code}, ensure_ascii=False))  # 忙碌等提前返回路径也保留结构化错误事件。
     if details is not None:
         error['details'] = details  # 请求校验只返回字段位置和原因。
+    if getattr(request.state, 'model_calls', None) is not None:
+        error['model_calls'] = request.state.model_calls  # 失败请求保留已经发生的模型调用成本。
     return JSONResponse(status_code=status_code, content={'error': error}, headers={'X-Trace-ID': trace_id})  # 错误响应同样可追踪。
 
 
@@ -109,7 +178,16 @@ def create_app(config_dir=None):
 
     @asynccontextmanager
     async def lifespan(app):
-        with ExitStack() as resources:  # 数据库连接覆盖整个服务生命周期。
+        async with AsyncExitStack() as resources:  # 启动失败及正常退出均回收已创建资源。
+            llm = llm_config = None  # 纯检索模式不创建聊天客户端。
+            trace_store = None  # 关闭问答时不创建问答数据库。
+            if settings.qa.enabled:
+                llm, llm_config = build_llm(config_dir, settings.qa.model_name, env_path=root / '.env')  # 客户端只创建一次，构造本身不调用模型。
+                if llm.root_client is not None:
+                    resources.callback(llm.root_client.close)  # 同步SDK连接池由本服务持有。
+                if llm.root_async_client is not None:
+                    resources.push_async_callback(llm.root_async_client.close)  # 配套异步连接池也在退出时关闭。
+                trace_store = prepare_api_trace_store(root / settings.qa.trace_db)  # 在接收付费调用前确认存储可用。
             corpus_path = (root / settings.corpus_path).resolve()  # 路径来自部署配置。
             corpus_df = load_retrieval_corpus(corpus_path, corpus_format=settings.corpus_format)  # 不读取评测题目或gold。
             completed_cache = (root / settings.completed_cache_path).resolve() if settings.completed_cache_path is not None else None  # 保留历史矩阵的显式选择。
@@ -121,6 +199,9 @@ def create_app(config_dir=None):
                 'client': dense_fn.keywords.get('client') if dense_fn is not None else None,  # 就绪探针复用实际连接。
                 'supports_source_filter': settings.method == 'dense' and settings.dense_backend == 'qdrant',  # 只公开当前真正支持的过滤能力。
                 'semaphore': BoundedSemaphore(settings.max_concurrent_searches),  # 避免共享GPU资源被无界并发占用。
+                'llm': llm, 'llm_config': llm_config,  # 客户端及公开参数留在进程内。
+                'trace_store': trace_store,  # 文件路径不接受HTTP请求修改。
+                'source_sha256': {name: _sha256_file(root / name) for name in ('api.py', 'qa_core.py', 'retrieval_service.py', 'evidence_review.py', 'query_rewrite.py', 'retrieval_results_io.py')},  # 在启动时固定实际服务源码。
             }
             app.state.runtime = runtime  # 请求处理函数取得同一批共享资源。
             logger.info(json.dumps({'event': 'service_ready', 'corpus_id': settings.corpus_id, 'method': settings.method, 'backend': settings.dense_backend, 'config_sha256': hashlib.sha256(config_bytes).hexdigest()}, ensure_ascii=False))  # 不记录问题正文或凭据。
@@ -133,16 +214,19 @@ def create_app(config_dir=None):
     app = FastAPI(title='Clinical Evidence RAG', version='0.1.0', lifespan=lifespan)  # 提供自动OpenAPI和/docs。
     app.state.runtime = None  # 启动前明确标记尚未就绪。
     search_path = '/api/v1/search'  # 路由与资源并发控制使用同一路径。
+    qa_path = '/api/v1/qa'  # 问答复用当前服务与已加载索引。
 
     @app.middleware('http')
     async def request_context(request, call_next):
         request.state.trace_id = str(uuid4())  # 追踪标识不从外部任意字符串直接拼入日志。
         start = perf_counter()  # 请求整体耗时与业务返回的latency_ms分列。
         gate = None  # 只有证据检索请求占用编码资源名额。
-        if request.method == 'POST' and request.url.path == search_path:
+        if request.method == 'POST' and request.url.path in (search_path, qa_path):
             runtime = app.state.runtime  # 生命周期尚未就绪时不执行核心函数。
             if runtime is None:
                 return _error_response(request, 503, 'not_ready', '检索服务尚未就绪')
+            if request.url.path == qa_path and runtime['llm'] is None:
+                return _error_response(request, 503, 'qa_disabled', '当前服务未启用问答')  # 未启用时不启动模型或读取凭据。
             gate = runtime['semaphore']  # 读取整批共用的资源控制器。
             if not gate.acquire(blocking=False):
                 return _error_response(request, 503, 'retrieval_busy', '检索服务正忙，请稍后重试')
@@ -203,6 +287,59 @@ def create_app(config_dir=None):
             "query": payload.query,  # 保留原始查询。
             "hits": result["hits"],  # 包含正文、来源和定位的命中列表。
             "latency_ms": result["latency_ms"],  # 本次检索耗时，单位毫秒。
+        }
+
+    @app.post(qa_path, response_model=QAResponse)
+    def evidence_qa(payload: QARequest, request: Request):
+        runtime = request.app.state.runtime  # 使用生命周期中同一批资源。
+        _validate_search_payload(payload, runtime)  # 首查先核对真实分词长度和来源过滤能力。
+        if payload.k > settings.qa.max_k:
+            raise HTTPException(422, detail={'code': 'qa_context_budget_exceeded', 'message': f'问答最多使用{settings.qa.max_k}条证据'})  # 不通过静默截断改变上下文。
+        if payload.agentic_retrieval and payload.max_retrieval_rounds > settings.qa.max_retrieval_rounds:
+            raise HTTPException(422, detail={'code': 'retrieval_budget_exceeded', 'message': '请求轮数超出当前服务预算'})  # 预算必须在发起模型调用前拒绝。
+        if settings.qa.review_task == 'label_qa' and payload.source_id is None:
+            raise HTTPException(422, detail={'code': 'source_required', 'message': '说明书问答需要明确指定来源'})  # 不混用不同产品的资料。
+        request.state.model_calls = []  # 跨图节点保留当前请求的实际调用。
+        trace_record = {'request': payload.model_dump(), 'llm_config': runtime['llm_config'], 'retrieval_config': runtime['retrieval_config'], 'source_sha256': runtime['source_sha256'], 'service_config_sha256': hashlib.sha256(config_bytes).hexdigest(), 'model_calls': request.state.model_calls, 'raw_model_calls': [], 'record': None, 'execution_error': None}  # 原文、响应与运行身份只存本地。
+        llm = _RequestLLM(runtime['llm'], request.state.model_calls, trace_record['raw_model_calls'])  # 包装共享客户端并保留本次调用原件。
+        def checked_retrieve(query, k, **kwargs):
+            checked = SimpleNamespace(query=query, source_id=payload.source_id)  # 原图已检查查询文本，每轮沿用同一来源。
+            try:
+                _validate_search_payload(checked, runtime)  # 补查查询也在编码前检查token上限。
+            except HTTPException as exc:
+                if query != payload.query and exc.detail.get('code') == 'query_too_long':
+                    raise HTTPException(502, detail={'code': 'followup_query_invalid', 'message': '模型生成的补查查询超出输入上限'}) from exc  # 生成错误不归咎于原始请求。
+                raise  # 原始输入或其他依赖错误保留原含义。
+            return runtime['retrieve_fn'](query, k, **kwargs)  # 保留服务函数绑定的Qdrant过滤条件。
+        execution_error = None  # 存储故障不得覆盖已有业务异常。
+        try:
+            record = run_evidence_qa(payload.query, payload.k, retrieve_fn=checked_retrieve, llm=llm, source_id=payload.source_id, agentic_retrieval=payload.agentic_retrieval, max_retrieval_rounds=payload.max_retrieval_rounds, review_task=settings.qa.review_task)  # 原业务决定生成、澄清或停止。
+            trace_record['record'] = record  # 完整业务历史与最终命中原样保存。
+        except BaseException as exc:
+            execution_error = exc  # 仅用于保存，不改变原异常传播。
+            trace_record['execution_error'] = {'type': type(exc).__name__, 'message': str(exc)}  # 部分执行的模型调用仍可回查。
+            raise  # 编程或依赖错误不改成正常拒答。
+        finally:
+            try:
+                save_api_trace(runtime['trace_store'], trace_id=request.state.trace_id, corpus_id=runtime['corpus_id'], payload=trace_record)  # 成功、结构失败及部分执行均写入SQLite。
+            except Exception:
+                logger.exception(json.dumps({'event': 'trace_storage_error', 'trace_id': request.state.trace_id}))  # 记录存储故障及原请求标识。
+                if execution_error is None:
+                    raise HTTPException(503, detail={'code': 'trace_storage_unavailable', 'message': '运行记录保存失败，请提供追踪标识排查'})  # 不假装已经完成可回查交付。
+        if record['result']['status'] == 'error':
+            return _error_response(request, 502, 'qa_failed', '问答模型调用或结果校验失败', details={'stop_reason': record['stop_reason']})  # 技术失败不冒充材料不足。
+        state = record['evidence_state']  # 普通RAG没有图状态。
+        review_result = state['review_result'] if state is not None else None  # 最新评估只属于最终上下文。
+        review = review_result['review'] if review_result is not None and review_result['status'] == 'ok' else None  # 不读取失败候选作结论。
+        return {  # 对外只返回使用者所需的结果、证据与调用记录。
+            'trace_id': request.state.trace_id, 'corpus_id': runtime['corpus_id'], 'query': payload.query,  # 请求及真实语料身份。
+            'status': record['result']['status'], 'answer': record['result']['answer'], 'hits': record['hits'],  # 按结论引用与原文回查。
+            'stop_reason': record['stop_reason'],  # 未生成时的明确停止原因。
+            'clarification_questions': review['missing_case_facts'] if review is not None else [],  # 病例事实缺口与证据缺口分开。
+            'missing_evidence': review['missing_evidence'] if review is not None else [],  # 不把待查内容当作已知事实。
+            'retrieval_rounds': state['retrieval_rounds'] if state is not None else 1,  # 普通模式只执行一次检索。
+            'model_calls': request.state.model_calls,  # 包括失败调用和已知／未知用量。
+            'latency_ms': {key: record[key] for key in ('retrieve_latency_ms', 'qa_latency_ms', 'evidence_latency_ms')},  # 整图与内部阶段分开呈现。
         }
 
     return app  # 工厂调用只创建配置和路由，重资源等到lifespan启动。
