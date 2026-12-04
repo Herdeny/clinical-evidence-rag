@@ -6,6 +6,28 @@
 
 ## 1. 当前应从哪里继续
 
+**当前环境已就绪，不再重跑安装或启动。** 2026-12-04用户终端初次环境核对返回status=ready，client1.20.0／server1.20.3，地址http://127.0.0.1:6333，当时collection_names=[]；327个原有包版本未变，新增qdrant-client1.20.0、portalocker4.4.2、h2 4.4.1、hpack4.2.0及hyperframe6.1.0。真实镜像ID与RepoDigests均为sha256:688a2aad51c5d5321b475f797ba54d706c712988b80a20d4a56bc70b321f3649。完整用户输出从追加日志提取至results/qdrant_environment_setup_01_service.json；此前无镜像摘要的助手只读记录已保存在_source_snapshot/service_before_user_confirmation.json，未伪造Docker权限或覆盖原日志。
+
+**辅助启动器末尾错误已单列。** 完整ready JSON之后出现Bash第99行括号语法错误。当前脚本bash -n与两个内嵌Python编译均通过；日志对应缺少新进度提示的旧脚本。助手曾在用户命令未结束时修改同一路径，这与Bash继续读取变更内容后把Python当Shell解析的现象吻合；未采集运行时读取偏移，因此作为很可能原因记录，不声称已复现精确过程。不要再修改仍在运行的启动器，不以该尾部错误否定此前服务成功；无需用户重跑setup、重新拉镜像或重装依赖。recovery_02.json与preparation.json明确区分服务ready和脚本末尾失败，本阶段未提交。
+
+**当前任务：Qdrant阶段已完成全部约定验收，集中收尾同步。** 用户完成nfcorpus_dense_qwen3_8b_backend_comparison_dev_01，不要再发同一324题运行命令。3,633条文档向量已实际写入nfcorpus_qwen3_8b，reused=false，Dot／exact；两组均324唯一题、每题100候选。原九份产物及准备回执保留，results/nfcorpus_dense_qwen3_8b_backend_comparison_dev_01_validation.json为passed_with_documented_ties：20项源码／配置／公开输入摘要一致，原run重算和逐题指标全部通过，原结果没有修改。整个程序28.55秒／退出0，本轮助手新模型／API／服务操作0。本阶段按一次集中同步收尾，实际提交号和同步状态以Git及results/qdrant_phase_acceptance_01.json为准，不重复提交小步骤。
+
+**真实质量与并列差异。** NumPy和Qdrant的nDCG@10=0.3934746180426418、Recall@10=0.194103017931939、nDCG@100=0.37174494808963277、Recall@100=0.40135601368915186；每题四项指标也完全一致。Top10同ID顺序298／324、同集合322／324；Top100同顺序157／324、同集合320／324。现有官方语料含40对不同ID但同正文记录，矩阵有3,593个唯一向量；全部40组均同正文同向量。Top10的54个、Top100的462个ID位置差异全部落在相同向量上，两组每题的有序向量序列324／324一致。Top10的2题和Top100的4题边界替换在本次qrels下均无正例贡献；未判定文档不等于医学不相关。最大共同文档分数差1.4665264691515745e-7，全部满足记录的数值诊断阈值。保留官方ID／qrels和原始排序，不通过去重、改分或补排序强行一致。
+
+**时间口径与限制。** 两组共享全部324题、323种文本的当前查询向量，编码7,952.72毫秒单列。NumPy检索均值21.7472ms／中位20.6464ms，Qdrant7.5398ms／7.4428ms；均排除预编码与模型／索引准备，包含映射与原文定位核对。原NumPy的float32矩阵与Python浮点列表相乘会将计算提升为float64，已用同容器类型的旧向量探针确认，当前代码未修改；这是未优化原基线的一次固定顺序测量，不当成Qdrant普遍加速比。客户端资源不包含独立Qdrant服务内存。当前查询指令及封装版本与旧0.3922历史实验不同，本次只证明当前相同输入的存储迁移，不归因于数据库带来模型质量变化。工程记录增补原ENG-037和ENG-023，不另记普通拼写错误。
+
+**真实存储验收已完成，不再发同一命令。** 用户执行nfcorpus_qdrant_storage_checks_01，before／after两独立进程都精确计数3,633并完整回读每个UUID、全部原payload与FP32向量，逐条匹配冻结缓存。实际prepare_qdrant_index两次reused=true，已禁用客户端写方法且0写入尝试。真实source_id=MED-10过滤只返回MED-10，不存在来源返回空；现有文档向量作功能查询，0模型调用。用户终端实际sudo重启本项目Qdrant容器后，全内容摘要仍为7ad2b1db5de641d8130866e2ba617a73227c2cdcdc73fc6c036b617ef5f58574。原_validation.json及两个阶段文件SHA核对一致，所有准备输入摘要在执行后核对通过；准备回执保留执行前状态，不据prepared_not_executed要求重跑。
+
+**本阶段收尾及后续。** results/qdrant_phase_acceptance_01.json综合引用检索与存储两份验收；README、NFCorpus报告、工程记录与文件导航更新真实能力和限制。收尾只调整专业注释／模块说明及空白，五份执行源码AST与实测快照一致，原执行快照及结果不改。提交只含本阶段源码／配置／Compose／文档，不混Notebook删除、.vscode、改写草稿及evidence_review／query_rewrite无关空白。同步后本阶段结束，无需追加模型或数据库实验。下一步按原成品栈推进统一应用入口与服务化；先核对现有调用边界、参考项目实际API／官方接口和数据限制，再给下一批具体函数任务。FastAPI应用、SQLite评测记录、应用Docker、最终MIRAGE7,663题、医学适用性元数据及报告到证据链仍未完成，不能把本轮source_id过滤称作临床适用性核验。
+
+**代码与职责保持。** 用户实现prepare_qdrant_index／retrieve_qdrant；助手配套在既有embedding_cache_io／embedding_index及run_benchmark_eval。_build_dense_backends共用模型和连接，build_retriever仍返回retrieve_fn,config，--dense-backend numpy|qdrant默认numpy保留旧命令，--completed-cache显式选择历史完整目录，--collection可选稳定名，--compare-dense-backends复用原评分／保存两组；原--config／--model-name和可选稳定run-name不变。RRF及语料文件RAG可复用Qdrant，来源过滤和重启验收已在上述实际服务通过，医疗适用性过滤和完整临床应用仍未完成。
+
+**已准备的长期配置。** 根docker-compose.yml目前只有qdrant/qdrant:v1.20.3、回环6333、cache/qdrant/storage及snapshots绑定、restart=no；configs/qdrant_requirements.txt固定qdrant-client1.20.0，不选fastembed额外模型；configs/qdrant_profiles.json的local记录地址／60秒／REST／server1.20.3与client1.20.0／Dot／exact／upsert128。Dot配合既有归一化向量及exact查询保持原np.matmul计算语义，ANN作为另一实验变量。真实客户端不支持with，应显式try/finally close。助手没有执行安装、服务启动、集合写入或模型调用；用户终端的sudo仅用于已有Docker服务操作，不读取其凭据或更改用户组。
+
+**旧向量必须明确复用来源。** cache/embeddings/f57e042cca31d1d4e4fcc61d84d576d2b6ad4b247c7490d03188c16144fd54c1的vectors.npy实际59523200字节，3633×4096float32、有限值／单位范数约0.99999989–1.00000012，完整文件SHA与manifest一致，当前NFCorpus corpus.jsonl SHA亦一致。旧manifest记录langchain-huggingface0.3.1、当前环境1.0.1，现有prepare_document_embeddings会将包版本变化视为新缓存身份；本阶段应读取核验后的冻结旧文档向量并保留旧manifest，不偷偷重编码／篡改旧身份。查询使用实际当前配置并保存其版本，NumPy和Qdrant共享同批query向量；不假定历史0.3922指标在已变查询指令／wrapper条件下原样复现。无新医学语料、无新模型下载。
+
+**选型核查与尚未完成。** results/qdrant_backend_research_01.json记录官方server／client版本和各自Apache2.0、客户端依赖与现有环境、部署／向量缓存复用；其中初始未安装状态属于准备时点，以本节最新运行记录为准。固定Adaptive-rag的README明确服务层／检索层及多实例Qdrant部署；目标vector.py／compose源码抓取失败，只作README架构参照，不称逐行核过实现或复制源码。Qdrant入库／精确检索迁移、来源过滤／复用／重启持久化均已实测；医学适用性过滤、全PubMed Dense、报告到证据连接、PDF报告或HTTP应用仍未实现。本阶段先完成验收再集中同步，下面保留已完成OCR阶段记录。
+
 **当前已完成：完整OCR报告对照实测、逐报告核验与结果分析。** 用户已运行medrepbench_deepseek_flash_ocr_818_01，不再发同一预检／完整实验命令。真实818唯一有序记录、686来源可读／132源不可读，685新OCR＋1已有缓存、582Flash／581Pro；进程34:49.42、RSS571164KiB、退出0，run=completed／saved_count818。结果、运行／准备、源码／配置／原件及初始缓存身份均核对，results/medrepbench_deepseek_flash_ocr_818_01_validation.json为passed，_comparison.json保存逐报告两协议对照、共同成功子集、阶段分解与全部原件SHA。本轮助手新API／凭据读取／下载／核心和提示词修改均0；仅离线解析及文档收尾。准备回执prepared_not_executed保留历史，不能据此要求重跑。
 
 **本轮结论与默认路线。** 对比图片直读＋相同judge提示／unmatched_all_false_v1的离线派生参考medrepbench_grading_revalidation_818_01：主LLM五字段平均召回全818为66.5477%→46.0141%，同686可读为80.0748%→55.3673%（-24.7075个百分点）；作者精确规则可读61.7175%→42.6354%（-19.0821），全体51.2915%→35.4330%。图片合法抽取686，本轮581；主评分有效677→578。仍以完整818／686为主口径，不丢104上游失败。当前默认保持图片直读，OCR作为可替换对照及布局来源保留，不能因能返回框就默认接管字段。结论仅限本批中文报告、两条路线及这次服务配置／历史单轮对照，不能推广成所有OCR不如视觉或临床诊断准确率。

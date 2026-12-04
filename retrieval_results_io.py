@@ -1033,6 +1033,8 @@ def save_beir_results(result_df, run, *, config, run_name, result_dir, source_in
                 raise ValueError(f"query_id={row['query_id']}:reranking candidates differ from frozen source")
     # 按实际运行方法记录计时含义，避免把离线重排写成端到端召回耗时。
     latency_scope = 'frozen candidate copy and rerank only; excludes source retrieval, file/model loading and metric computation' if config['retrieval_method'] == 'frozen_rerank' else 'retrieve_fn call only; includes query encoding, excludes index construction and metric computation'
+    if config.get('query_encoding', {}).get('policy') == 'precomputed_shared_queries':  # 数据库迁移对照已在两组之前统一编码查询。
+        latency_scope = 'retrieve_fn call only; shared query-vector lookup, backend search, hit mapping and payload checks; excludes precomputed query encoding, model/index construction and metric computation'
     # 所有输入检查完成后准备输出路径。
     output = Path(result_dir).resolve()
     # 独立保存逐题结果、评分输入和汇总。

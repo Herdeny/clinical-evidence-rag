@@ -1,5 +1,11 @@
 # 现在应该看哪些文件
 
+**当前：Qdrant迁移与存储功能均已实际验收，阶段集中收尾。** `nfcorpus_dense_qwen3_8b_backend_comparison_dev_01`两组四项指标及逐题指标一致。Top10同序298／324、Top100同序157／324；全部差异都是官方同正文同向量记录的不同ID互换，有序向量序列324／324一致。40对重复正文、4题Top100边界替换和最大分差1.47e-7已保存至_validation.json并增补原工程记录，不改语料或评分。NumPy／Qdrant检索均值21.7472／7.5398ms，须同时说明预编码、原NumPy的FP64提升及单次固定顺序限制。
+
+**存储功能真实通过。** nfcorpus_qdrant_storage_checks_01在用户实际重启项目容器前后，由两个独立进程完整核对3,633点UUID／全部payload／FP32向量，内容摘要相同；两次prepare_qdrant_index直接复用，不进入写分支。source_id正例过滤及缺失来源空结果均通过，0模型调用／0索引写入。原阶段文件SHA已核对，不重复运行。综合回执results/qdrant_phase_acceptance_01.json引用两组实测，原快照／结果保留；收尾注释与空白不改变五份执行源码AST。按整阶段集中同步，不包含无关删除或草稿，后续进入统一应用入口与服务化的接口核查。
+
+**原入口继续共用。** run_benchmark_eval的_build_dense_backends／build_retriever支持--dense-backend、--completed-cache及可选--collection；--compare-dense-backends共享当前查询向量并沿用原评分／保存。原--config／--model-name和可选稳定run-name不变，无新根runner；读取与校验记录都在既有模块及results附件，以下为此前OCR历史。
+
 **当前：完整OCR对照已由用户运行并核验，阶段收尾。** medrepbench_deepseek_flash_ocr_818_01实际818／686可读／132源不可读，685新OCR＋1缓存、582Flash／581Pro，34:49.42、退出0。validation.json核原始产物／源码／配置／686原图／609缓存、原始响应与完整summary复算、作者脚本复算；comparison.json保存逐报告两协议及失败分解。助手新API0，未改核心／提示词／原分数，不重发旧命令；准备回执保留历史。
 
 **结论与范围。** 可读主LLM平均字段召回图片80.0748%→OCR55.3673%，作者精确61.7175%→42.6354%；共同成功子集也下降，保留图片直读默认。77份OCR原响应length且8192输出、27份stop却空正文，另1抽取JSON失败／3judge失败；22位置解析错误不阻断文字抽取，4919布局区域不当字段框准确率。609完整响应缓存包括27空正文，失败raw在原结果中保留。新LLM2765103tokens、OCR参考1240369分开计，少调用不作同覆盖效率收益。ENG-044记录OCR输出可用性，042／043保持。新增本地OCR后端、PDF报告及字段到证据链均未实现，不提前下载或运行。
@@ -140,7 +146,7 @@ PubMedQA开发池已由用户亲自准备并通过实际核查：固定原作者
 
 | 根目录文件 | 职责 | 代码来源 |
 | --- | --- | --- |
-| retrieve_core.py | 已实现的向量相似度与 Top-K | 用户 |
+| retrieve_core.py | NumPy点积Top-K与Qdrant查询，统一返回原证据ID、正文和定位；数据库实测待运行 | 用户核心；助手格式检查 |
 | retrieve_bm25.py | 分词、BM25 构建与检索 | 用户 |
 | retrieve_rrf.py | 多路排名融合与统一查询编排，12项合成检查通过；CLI已接入 | 用户 |
 | rerank_core.py | 纯函数12项无权重验收通过，保留原生转换异常；Qwen4B／8B及BGE真实完整运行已共用 | 用户；助手仅整理异常提示及无用导入／空白 |
@@ -153,10 +159,10 @@ PubMedQA开发池已由用户亲自准备并通过实际核查：固定原作者
 | frozen_candidates_io.py | 核对冻结产物和数据身份，按query_id恢复候选原文／分数／来源；6项检查及真实324题加载通过，不加载模型或向量 | 助手辅助，逐行中文注释 |
 | retrieve_evalution.py | 两类Recall、逐题批量评测及可选review_fn；合成联结通过，CT分阶段计时为retrieve_latency_ms／review_latency_ms | 用户；助手未改核心 |
 | run_retrieval_eval.py | 三方法可选评估入口；假模型联结及3题真实链路完成，复用--evidences做固定问题的上下文诊断 | 用户；助手未改核心 |
-| embedding_index.py | 分批模型编码、缓存复用和恢复；已完成全库及用户终端续跑验证 | 用户 |
+| embedding_index.py | 分批模型编码／缓存恢复，新增稳定点ID与Qdrant分批入库／完整集合复用 | 用户核心；助手索引身份与格式配套 |
 | embedding_adapter.py | 共享模型构造与显式FP32输出归一化；6项无权重验证通过，预检和正式入口已共用，真实GPU预检03通过 | 助手辅助，逐行中文注释 |
 | reranker_adapter.py | build_reranker加载固定CrossEncoder；describe_reranker记录实际设备／精度／长度／指令等；Qwen4B／8B及BGE真实完整运行均已核对 | 助手辅助，逐行中文注释 |
-| embedding_cache_io.py | 向量缓存文件、身份、断点、发布与校验；实际输出策略进入身份，BGE旧指纹保留 | 助手辅助，逐行中文注释 |
+| embedding_cache_io.py | 向量缓存身份、断点／发布及完整历史快照只读复用；保留原编码环境记录 | 助手配套，中文注释 |
 | retrieval_results_io.py | QA与审查共用流式保存；审查区分题数和调用数，逐轮累计失败及成功成本，检查完整轨迹 | 助手辅助，逐行中文注释，QA保存和评分不改 |
 | benchmark_data.py | BEIR读取与apply_query_rewrites已完成；MIRAGE全量／五单任务读取、四列问题表与独立gold字典已验收，旧函数不变 | 用户；助手未改核心 |
 | benchmark_eval.py | 原检索评测保留；evaluate_multiple_choice支持任务宏平均及PubMedQA F1，已用于500题真实无检索开发基线 | 用户；助手未改核心 |

@@ -1,0 +1,2 @@
+# Qdrant客户端按已核实的公开版本固定；不安装额外embedding后端。
+qdrant-client==1.20.0

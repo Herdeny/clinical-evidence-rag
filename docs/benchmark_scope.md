@@ -1203,3 +1203,42 @@ MIRAGE 测试题不用于反复调整提示词或检索规则；联调使用独�
 ## 数据条件边界
 
 [MIRAGE 仓库 LICENSE](https://raw.githubusercontent.com/gzxiong/MIRAGE/main/LICENSE) 提供 NCBI 公共领域声明及引用要求。五个组成数据集、外部医学语料及其上游材料的具体条件仍需分别核对，不能将仓库声明自动扩展为所有第三方文本的无条件分发许可。本轮仅核实官方说明，没有公开发布、调用付费模型或向论文作者发送消息。
+
+<a id="qdrant-migration-plan"></a>
+
+### Qdrant持久化检索：沿用公开NFCorpus验证存储迁移
+
+2026-12-04已完成客户端安装、服务就绪核对及入库／检索代码，真实数据库检索实测待用户运行。原成品栈已计划Qdrant与FastAPI，本阶段将现有Dense作为长期服务可用的持久化检索接口；仍在原embedding_index／retrieve_core／run_benchmark_eval增量开发，不新增根评测脚本。模型继续Qwen3-Embedding-8B，NumPy保留参考，BM25不强改为向量库。
+
+**使用现有数据及身份。** NFCorpus3633文档／324dev的真实标注已具备，现有4096维float32文档矩阵59523200字节，SHA／corpus原件SHA与manifest一致，全部有限且L2范数约1。该规模用于迁移一致性和重启／元数据功能核对，不声称覆盖完整医疗成品或全PubMed Dense。旧向量由langchain-huggingface0.3.1生成，当前为1.0.1；明确作为冻结旧向量来源复用，查询记录当前实际版本／指令，并让两后端使用同一批query向量，不能把wrapper／指令变化混成数据库收益。
+
+**计划验收。** 先使用Dot对已归一化向量和exact检索，与原np.matmul的计算语义一致；检查原文ID及来源定位、相同查询分数／Top-K、全324开发题NDCG／Recall，明确浮点误差及边界并列，不为测试重写真实API行为。然后核对集合身份、已有索引复用、实际可用metadata过滤、重启后持久化。HNSW近似检索、语料规模和模型改变分别另做实验。查询／字段过滤只用已有真实元数据，不编造指南适用人群或来源类型；公共benchmark的相关性分数不能当临床适用性真值。
+
+**实际环境核对。** 采用[官方Docker方式](https://qdrant.tech/documentation/quickstart/)，server为[1.20.3](https://github.com/qdrant/qdrant/releases/tag/v1.20.3)，client为[1.20.0](https://github.com/qdrant/qdrant-client/releases/tag/v1.20.0)，两者各自代码均核实Apache2.0。根docker-compose.yml为后续单机部署共用入口，回环REST6333，storage／snapshots映射项目cache/qdrant。用户终端已实际返回ready、集合为空、327个原有包版本不变，以及镜像ID／RepoDigests的sha256:688a2aad51c5d5321b475f797ba54d706c712988b80a20d4a56bc70b321f3649；结果保存于results/qdrant_environment_setup_01_service.json。安装和sudo启动由用户执行，助手未安装／启动／访问凭据，没有创建集合或调用模型。
+
+**启动器尾部错误。** 用户的完整ready摘要之后发生Bash括号语法错误；当前启动器已通过bash -n及两个内嵌Python的编译检查。输出对应旧版启动器，运行中修改同一文件很可能使Bash继续读入了变更后的Python内容；未采集读取偏移，不能作为精确复现结论。原日志、旧启动器与先前不含镜像摘要的服务报告均保留，recovery_02.json记录过程。环境无需重装或重启，该错误与尚未实现的向量入库／检索无关。
+
+**同类工作与差异。** 固定[Adaptive-rag README](https://github.com/JEen-wang/Adaptive-rag/tree/2a12a62382a8c3ec033fa9a5b19b9b23b8780ab8)展示检索与服务分层、Qdrant多实例部署；目标源码抓取失败，未声称逐行核实或复制。我们按自身公开benchmark／向量来源身份／严格引用格式及单机交付选择增量接口，当前没有多实例运维成果。研究记录results/qdrant_backend_research_01.json与环境清单保留核验来源，所有性能结论等待用户实测。
+
+**完整对照已准备，尚未执行。** 用户完成两个数据库核心，原run_benchmark_eval增量接入--dense-backend及--compare-dense-backends，NumPy默认保持；--completed-cache显式核验并只读复用历史文档矩阵。对照在一个进程内加载一次Qwen8B，全部查询先编码并共享，后调用原评分／保存分别输出两组，耗时字段保留latency_ms并单列预编码。逐题比较原ID排序／集合、共同文档分数和真实指标，不为浮点误差重写检索算法或强行统一排名。SDK请求序列化、集合复用／异源拒绝、资源关闭及真实小型评分保存链仅在模拟HTTP与临时非医疗向量上核对，无真实模型调用或服务写入。执行命令与20项摘要见results/nfcorpus_dense_qwen3_8b_backend_comparison_dev_01_source_snapshot/user_terminal_command.sh及_preparation.json；状态prepared_not_executed，需用户运行完整3633文档／324dev后才分析。真实metadata过滤与重启持久化仍待后续验证。
+
+<a id="qdrant-exact-nfcorpus-dev-result"></a>
+
+### Qdrant精确检索迁移：完整324题真实对照
+
+用户完成`nfcorpus_dense_qwen3_8b_backend_comparison_dev_01`，3,633条4096维旧文档向量实际入库，Dot／exact，未重新编码文档。当前查询统一编码，324题有323种文本，共享查询编码7.9527秒单列；两组均完整324题、每题100候选，运行28.55秒、退出0。20项准备摘要与源码副本核对一致，从原评分run重新计算全部逐题指标通过，核验报告为同名`_validation.json`，原产物未改。
+
+| 指标 | NumPy | Qdrant |
+| --- | ---: | ---: |
+| nDCG@10 | 0.3934746180 | 0.3934746180 |
+| Recall@10 | 0.1941030179 | 0.1941030179 |
+| nDCG@100 | 0.3717449481 | 0.3717449481 |
+| Recall@100 | 0.4013560137 | 0.4013560137 |
+| 检索均值，毫秒 | 21.7472 | 7.5398 |
+| 检索中位，毫秒 | 20.6464 | 7.4428 |
+
+**指标一致的具体边界。** 每题四项指标也相同，但文档ID顺序并非完全相同：Top10同序298／324、同集合322／324；Top100同序157／324、同集合320／324。官方语料中40对不同ID具有完全相同正文，旧矩阵对应向量也逐值相同，共3,593个唯一向量。全部Top10的54处及Top100的462处ID位置差异均对应相同向量，两组每题的向量序列324／324完全一致。边界替换的2题／4题在本次qrels下均无正例贡献，不能据未标注推断医学不相关。共同文档最大分数差1.4665e-7，全部在记录诊断阈值内。保留原ID、qrels、分数与排序，不通过数据去重或扰动分数伪造一致性。
+
+**性能限制。** 计时排除共享查询预编码、模型和索引准备，包含后端查找、返回字段映射及原文／来源／定位核对。原NumPy以FP32矩阵乘Python浮点列表时提升到FP64，已用同容器形式的已有向量作本地类型探针确认，未改核心。这里比较未优化的原基线和本机Qdrant，固定先NumPy后Qdrant，没有重复或随机化运行；客户端RSS不含服务进程。只报告本轮观察，不将其推广为普遍加速或端到端性能。旧历史查询指令和封装环境不同，不把较旧Dense指标差额归因于数据库。
+
+**存储功能已实际验收。** 用户完成`nfcorpus_qdrant_storage_checks_01`：两个独立进程在真实项目容器重启前后分别回读全部3,633点，UUID／全部原payload／FP32向量与冻结输入逐条一致，完整内容摘要均为`7ad2b1db5de641d8130866e2ba617a73227c2cdcdc73fc6c036b617ef5f58574`。两次实际调用入库接口直接复用，审计禁用写方法且0写入尝试；真实source_id限定只返回指定来源、缺失来源返回空。该检查使用既有文档向量、不调用模型，不属于医学相关性或适用性评测。原validation与两个阶段文件SHA均已核对，综合记录`results/qdrant_phase_acceptance_01.json`，原始产物与执行快照保持。

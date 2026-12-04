@@ -1,0 +1,18 @@
+# 项目单机服务从持久化检索层开始，后续API复用同一服务定义。
+name: clinical-evidence-rag
+
+services:
+  qdrant:
+    # 固定服务版本，实际镜像摘要由环境核对记录保存。
+    image: qdrant/qdrant:v1.20.3
+    # 已存在的固定版本镜像可复用，避免每次启动重新拉取。
+    pull_policy: if_not_present
+    # 单实例运行，停止后由显式启动命令恢复。
+    restart: "no"
+    ports:
+      # 主机上的评测入口通过回环地址访问REST接口。
+      - "127.0.0.1:6333:6333"
+    volumes:
+      # 向量及服务快照均落在项目已忽略的cache目录。
+      - ./cache/qdrant/storage:/qdrant/storage
+      - ./cache/qdrant/snapshots:/qdrant/snapshots

@@ -1,8 +1,7 @@
-# 下面的文档字符串说明本模块、类或函数的用途和适用边界。
-"""Assistant-owned embedding persistence; never loads or calls a model.
+"""文档向量的磁盘持久化、断点恢复与完整缓存读取。
 
-The learner owns batch selection and embed_documents calls. Cache identity binds
-the actual ordered id/text rows, input snapshot and document encoding settings.
+缓存身份绑定有序证据ID与正文、输入快照和文档编码配置。
+本模块只管理已有向量及其来源记录，不加载或调用编码模型。
 """
 
 # 导入文件锁接口，防止两个进程同时改写同一份缓存。
@@ -56,6 +55,49 @@ def _atomic_json(path, value):
         os.fsync(stream.fileno())
     # 以原子替换提交新清单，避免读取者看到只写了一半的 JSON。
     os.replace(temporary, path)
+
+
+def load_completed_document_embeddings(evidences, *, evidence_path, cache_path):
+    """只读复用指定的完整缓存，保留原编码环境，不生成新向量。"""
+    manifest_path = Path(cache_path).resolve() / 'manifest.json'  # 显式选择一份缓存，不自动猜测最新目录。
+    manifest = json.loads(manifest_path.read_text(encoding='utf-8'))  # 清单记录生成这份向量时的实际身份。
+    identity = manifest['identity']  # 保留历史包版本，不替换成当前运行环境。
+    if manifest['status'] != 'complete':  # 未完成缓存仍由原断点写入接口处理。
+        raise ValueError('Only completed document caches can be reused')
+    if manifest['completed_rows'] != identity['rows']:  # 完成标记必须与已保存行数一致。
+        raise ValueError('Completed cache has an incomplete checkpoint')
+    if not {'id', 'text'} <= set(evidences.columns):  # ID和正文共同决定矩阵的行对应关系。
+        raise ValueError('evidences must contain id and text columns')
+    if len(evidences) != identity['rows'] or not evidences['id'].is_unique:  # 不按行数接近或ID交集复用旧矩阵。
+        raise ValueError('Evidence rows or IDs do not match the completed cache')
+    row_digest = hashlib.sha256()  # 使用原缓存相同的有序ID／正文序列化规则。
+    for identifier, text in evidences[['id', 'text']].itertuples(index=False, name=None):  # DataFrame行标签不参与位置映射。
+        if not isinstance(identifier, str) or not isinstance(text, str):  # 不把数字或缺失值转换成原文。
+            raise TypeError('Evidence IDs and text must be strings')
+        row_digest.update((_json([identifier, text]) + '\n').encode('utf-8'))  # 任意一行变化都会改变摘要。
+    if row_digest.hexdigest() != identity['ordered_id_text_sha256']:  # 行数相同仍可能有内容或顺序差异。
+        raise ValueError('Evidence content or order differs from the completed cache')
+    if _file_sha256(evidence_path) != identity['evidence_sha256']:  # 同时核对原始输入快照。
+        raise ValueError('Evidence file differs from the completed cache')
+    array_path = manifest_path.parent / 'vectors.npy'  # 只读取正式发布的矩阵文件。
+    if _file_sha256(array_path) != manifest['array_sha256']:  # 先排除磁盘文件损坏或内容变化。
+        raise ValueError('Completed array SHA-256 mismatch')
+    embeddings = np.load(array_path, mmap_mode='r', allow_pickle=False)  # 返回只读映射，避免复制或改写旧向量。
+    if embeddings.shape != (identity['rows'], identity['dimension']):  # 行顺序核对之后再确认矩阵形状。
+        raise ValueError('Completed array shape mismatch')
+    if embeddings.dtype != np.dtype('float32') or identity['dtype'] != 'float32':  # 本项目缓存统一保留FP32输出。
+        raise ValueError('Completed array dtype mismatch')
+    info = {  # 沿用现有缓存信息字段，另行标明只读历史复用。
+        'fingerprint': hashlib.sha256(_json(identity).encode('utf-8')).hexdigest(),  # 指纹只由原身份计算。
+        'manifest_path': str(manifest_path),  # 后续入库继续核对此份来源清单。
+        'vectors_path': str(array_path),  # 明确复用哪一个矩阵。
+        'cache_hit': True,  # 本函数只接受已经完成的缓存。
+        'initial_completed_rows': identity['rows'],  # 没有新增编码或续写。
+        'rows': identity['rows'], 'dimension': identity['dimension'], 'dtype': identity['dtype'],  # 保持既有字段语义。
+        'status': 'complete', 'reuse_mode': 'completed_snapshot',  # 与按当前环境重新构建缓存区分。
+        'document_config': identity['document_config'],  # 运行记录可以保留旧编码包版本和参数。
+    }
+    return embeddings, info  # 与prepare_document_embeddings保持相同的两项返回形式。
 
 
 # 定义与模型、证据行序绑定的磁盘向量缓存管理器。

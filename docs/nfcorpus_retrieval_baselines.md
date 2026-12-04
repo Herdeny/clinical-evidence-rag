@@ -223,3 +223,13 @@ python -m scripts.evaluation.validate_beir_run nfcorpus_bm25_dev_01 --checked-on
 Dense沿用相同语料、原始query、dev划分与Top-100预算。使用已缓存BAAI/bge-small-en-v1.5，固定revision=5c38ec7c405ec4b44b94cc5a9bb96e735b38267a，文档和查询编码使用CUDA；文档batch8、查询batch1，归一化，查询使用既定BGE前缀。向量相似度与Top-K仍使用现有NumPy实现。
 
 原始全文继续保留。固定BGE输入上限512 tokens，冻结分词器诊断显示330篇标题加正文超限；Dense允许截断，BM25用全文，因此记录差异。NFCorpus自身3,633×384缓存已完成并由RRF复用，医学主库783,847行缓存未参与该轮。当前已完成Qwen3-Embedding-8B完整Dense dev对照；其真实GPU预检03通过，输入上限8192、最长正文2335 tokens、0截断，完整开发集检索成绩已核验，详见[模型选型任务](dense_model_selection_task.md)。阶段固定该轮Qwen Top100加重排，若仍返回100条Recall@100应保持不变，关注前部排序与成本。方法固定后再处理test和MIRAGE，不用测试集选择参数。
+
+## Qdrant持久化Dense迁移与存储验收（2026-12-04）
+
+固定3,633条既有Qwen8B文档向量，当前查询统一编码后由NumPy和Qdrant精确Dot检索共享，完整324题的四项逐题指标相同：nDCG@10=0.3934746180、Recall@10=0.1941030179、nDCG@100=0.3717449481、Recall@100=0.4013560137。当前查询指令及封装版本与前面的历史基线不同，迁移对照单独解释。
+
+官方语料有40对不同ID的相同正文／向量，Top10同ID顺序298／324、同集合322／324，Top100同顺序157／324、同集合320／324；全部ID位置差异均为同向量并列项，有序向量序列324／324一致。共同文档最大分数差1.4665e-7，不改分数或官方qrels。检索均值NumPy21.7472ms、Qdrant7.5398ms，排除统一查询编码，原NumPy有FP64提升；仅一次固定顺序运行，不推广为一般加速比。
+
+另由用户实际重启项目Qdrant容器，两个独立进程均完整回读3,633点，UUID、所有原payload和FP32向量与冻结输入一致，前后内容摘要相同。两次实际调用入库接口均直接复用完整集合，检查过程禁用写方法、0写入／0模型调用；已存在source_id只返回指定来源，缺失来源返回空。来源过滤只验证存储谓词，不代表医学适用条件判断。
+
+本地原件前缀为`nfcorpus_dense_qwen3_8b_backend_comparison_dev_01`和`nfcorpus_qdrant_storage_checks_01`，综合回执`results/qdrant_phase_acceptance_01.json`引用两份验收及其SHA。原准备回执作为执行前历史保留；收尾仅调整注释／空白，五份可执行源码AST与实测快照一致。更完整的[指标、并列差异与计时边界](benchmark_scope.md#qdrant-exact-nfcorpus-dev-result)见基准记录。

@@ -109,10 +109,10 @@ flowchart TD
 
 | 层次 | 当前使用 | 计划接入 |
 |:---|:---|:---|
-| 数据解析 | requests、BeautifulSoup、pypdf、XML 解析、JSONL | 报告 OCR／视觉模型，工具经样本对比后确定 |
-| 检索与排序 | NumPy、rank-bm25、Pyserini／Lucene完整PubMed索引及500题QA对照；LangChain HuggingFaceEmbeddings 接入 BGE／Qwen3 | Qdrant 索引与来源、地区、场景等元数据过滤 |
+| 数据解析 | requests、BeautifulSoup、pypdf、XML、JSONL；报告图像直读与DeepSeek OCR对照 | PDF报告输入、字段精确位置与下游证据判断 |
+| 检索与排序 | NumPy、rank-bm25、完整PubMed Lucene索引；BGE／Qwen3；Qdrant持久化Dense已在NFCorpus实测 | 医学来源类型、地区、适用场景过滤；大语料Dense验证 |
 | LLM 与流程 | LangChain、DeepSeek、Pydantic；LangGraph 证据评估、有限补查、答案审查与修订 | 文献问答评估目标校正、交互式追问与跨来源工具 |
-| 运行与交付 | Python CLI、文件缓存、逐题 JSONL／JSON 记录 | FastAPI、SQLite 评测记录、Docker 单实例 |
+| 运行与交付 | Python CLI、缓存、逐题记录；Qdrant Docker服务与重启持久化验收 | FastAPI、SQLite评测记录、完整应用Docker交付 |
 
 <a id="quickstart"></a>
 
@@ -162,6 +162,17 @@ Dense 与 RRF 需要先准备配置中固定版本的模型快照。当前 Qwen3
 | 比较原问题和保存的改写 | 追加 `--rewrite-results <已保存的改写JSONL路径>`；同一入口输出两组结果 |
 
 改写对照复用保存记录，不会在检索过程中重新请求 API。生成改写记录的入口是 [run_query_rewrite_batch.py](run_query_rewrite_batch.py)，需要可用的 DeepSeek 配置与凭证。固定候选重排使用 [run_reranking_eval.py](run_reranking_eval.py)，完整准备与运行步骤见[重排说明](docs/reranking_runtime_task.md)。
+
+Qdrant后端使用[固定客户端依赖](configs/qdrant_requirements.txt)、[连接配置](configs/qdrant_profiles.json)和根目录Compose文件；当前验证版本为client 1.20.0／server 1.20.3。在已配置的项目环境中准备服务：
+
+```bash
+# 在当前项目环境安装固定Qdrant客户端，缓存由项目包装脚本管理。
+bash scripts/project_env.sh python -m pip install -r configs/qdrant_requirements.txt
+# 启动本项目Qdrant服务，将数据保存到cache/qdrant；Docker权限按本机账户配置执行。
+docker compose --env-file /dev/null -f docker-compose.yml up -d qdrant
+```
+
+Dense／RRF命令追加`--dense-backend qdrant`即可选数据库后端，`--collection`可指定稳定集合名。同进程迁移对照使用`--method dense --embedding-model qwen3_8b --compare-dense-backends`，复用原评分与保存接口。若已有完整文档缓存，可用`--completed-cache`明确指定含`manifest.json`和`vectors.npy`的目录；省略时按当前环境创建或恢复缓存。集合身份不匹配时会停止，须明确选择对应缓存或另一个集合名。
 
 ### 4. 公开医学QA与可选有限补查
 
@@ -232,6 +243,19 @@ Qwen3 8B 重排相对原 Dense 的 nDCG@10 提升 **6.22%（相对值）**；4B 
 当前通用改写的收益很小且不一致。Dense 原有 32 道零召回题均未被改写，改写后仍为零召回；保留原查询默认与改写可选路径，下一步研究针对证据缺口的补查。
 
 完整四指标、逐题变化、资源范围及原始运行标识见 **[NFCorpus 实测报告](docs/nfcorpus_retrieval_baselines.md)**。报告保留了一份历史预检资源文件被覆盖的异常与调查范围，不声称全部历史原件持续完整。
+
+### NFCorpus：Qdrant持久化检索迁移
+
+复用3,633条文档向量，在同一进程内加载一次Qwen3-Embedding-8B，共享全部324题的当前查询向量，比较NumPy与Qdrant的Dot精确检索。当前查询指令及封装环境与上方历史实验不同，以下结果用于核对存储迁移。
+
+| 后端 | nDCG@10 | Recall@10 | nDCG@100 | Recall@100 | 检索均值 |
+|:---|---:|---:|---:|---:|---:|
+| NumPy参考 | 0.393475 | 0.194103 | 0.371745 | 0.401356 | 21.75 ms |
+| Qdrant 1.20.3 | 0.393475 | 0.194103 | 0.371745 | 0.401356 | 7.54 ms |
+
+四项逐题评分也全部一致。语料含40对不同ID的相同正文，所有ID排序差异均来自相同向量的并列项；保留原ID、分数和qrels。计时排除共享查询编码，原NumPy存在FP64类型提升，且本轮仅固定顺序运行一次，时间只描述当前实现。
+
+实际重启项目Qdrant容器前后，已完整回读3,633点，UUID、全部原payload和FP32向量与冻结输入一致，内容摘要相同。完整索引复用不重新上传，指定`source_id`只返回该来源，不存在的来源返回空。两项验收与[误差及计时边界](docs/benchmark_scope.md#qdrant-exact-nfcorpus-dev-result)均保留记录；该结果不代表全PubMed向量库或医学适用性过滤已完成。
 
 ### PubMedQA 公开开发集：闭卷与 BM25 RAG
 
@@ -366,7 +390,7 @@ bash scripts/project_env.sh python -u run_benchmark_eval.py \
 
 | 材料 | 规模 | 用途与状态 |
 |:---|:---|:---|
-| NFCorpus | 3,633 文档；324 dev 查询 | 已完成检索、重排与改写对照；官方 test 未运行 |
+| NFCorpus | 3,633 文档；324 dev 查询 | 检索／重排／改写、Qdrant迁移与持久化验收完成；官方test未运行 |
 | MIRAGE | 7,663 道公开医学问答题 | 快照、五上游公开声明及全量／单任务读取已核验；完整问答链路和全量模型对标待完成 |
 | PubMedQA 官方专家 CV 池 | 500 道题；yes／no／maybe | 已核对与 MIRAGE 的 ID／规范化题干及记录中参考 PMID 不重叠；历史闭卷61.0%／RAG76.8%；当前中文普通RAG78.0%／临床准则图77.4%／研究准则图78.0%开发对照已实测 |
 | FDARxBench 固定benchmark归档 | 实收699份有效标签、32,245段、17,207题 | 项目按标签划分dev3696／heldout13511；位置检索、问答与有限补查开发对照完成，留出未评分 |
@@ -396,13 +420,13 @@ NFCorpus 使用其配套文档和 qrels；MedRAG/PubMed按固定作者快照准�
 
 ```text
 clinical-evidence-rag/
-├── retrieve_core.py              # Dense 相似度与 Top-K
+├── retrieve_core.py              # NumPy与Qdrant Dense检索
 ├── retrieve_bm25.py               # BM25 分词、构建与检索
 ├── retrieve_rrf.py                # RRF 融合及检索编排
 ├── rerank_core.py                 # 固定候选重排
 ├── query_rewrite.py               # 单题与批量结构化查询改写
 ├── embedding_adapter.py          # Embedding 模型构造与输出归一化
-├── embedding_index.py            # 分批编码与缓存恢复
+├── embedding_index.py            # 分批编码、缓存恢复与Qdrant入库
 ├── embedding_cache_io.py         # 向量缓存持久化
 ├── frozen_candidates_io.py       # 固定候选及来源核对
 ├── benchmark_data.py             # BEIR／MIRAGE 数据读取与查询适配
@@ -411,6 +435,7 @@ clinical-evidence-rag/
 ├── run_reranking_eval.py         # 固定候选重排入口
 ├── run_query_rewrite_batch.py    # 批量改写入口
 ├── configs/                      # 固定模型版本与运行配置
+├── docker-compose.yml            # 当前Qdrant服务及项目内持久化卷
 ├── scripts/data/                 # 数据采集、解析、构建与核验
 ├── scripts/evaluation/           # 预检及离线结果核验
 ├── tests/                        # 模块与辅助 I/O 检查
@@ -431,15 +456,16 @@ clinical-evidence-rag/
 | 状态 | 阶段 | 交付目标 |
 |:---:|:---|:---|
 | ✅ | 数据与检索基线 | NFCorpus Dense／BM25／RRF、向量缓存；公开PubMed完整磁盘索引与共同接口 |
+| ✅ | Qdrant持久化Dense | 完整324题精确检索迁移、来源过滤、同源复用及重启前后3,633点全量核对 |
 | ✅ | 公开QA开发对照 | 独立PubMedQA 500题闭卷与BM25 RAG、逐题变化、失败与token成本记录 |
 | ✅ | 重排与查询改写对照 | NFCorpus 完整 324 dev、固定候选模型比较、三方法改写对照与错误分析 |
 | 🚧 | 证据充分性评估 | 临床／研究准则已分开并完成公开500题对照，覆盖改善而未提分；无独立澄清真值 |
 | ✅ | LangGraph 有限补查初版 | 2轮预算、定向检索／融合／停止；PubMedQA 500题无净收益，说明书3,696题预算对照+3.17个百分点 |
 | 🚧 | 回答与引用支持核验 | 已完成审查图及答案修订500题对照；修订Accuracy无净收益，语义门控与同条件对照待完善 |
 | 🚧 | 用药与跨来源任务 | 给定标签内位置检索、问答／拒答及补查对照已完成；正确产品识别与三源核对待完成 |
-| ⬜ | 报告多模态对照 | 图像直读／OCR对照已实测；电子 PDF、精确字段位置及下游判断待完成 |
+| 🚧 | 报告多模态对照 | 图像直读／OCR对照已实测；电子 PDF、精确字段位置及下游判断待完成 |
 | ⬜ | MIRAGE 全量对标 | 完成 7,663 题，比较无检索、基础 RAG 与改进 RAG，报告质量和成本 |
-| ⬜ | 服务与可复现交付 | Qdrant、FastAPI、SQLite、Docker 单实例及完整运行说明 |
+| 🚧 | 服务与可复现交付 | Qdrant服务已验收；FastAPI、SQLite、完整应用Docker与依赖锁定待完成 |
 
 <a id="limitations"></a>
 
@@ -447,7 +473,7 @@ clinical-evidence-rag/
 
 项目正式评测只采用可核查的公开benchmark，既有合成CT题已退出评测、仅保留历史。尚无临床有效性结论；通用检索排序成绩不能替代医学判断、引用支持率或临床评估。MIRAGE五上游公开声明已逐项核查，范围和归属条件见[基准记录](docs/benchmark_scope.md#mirage五个上游的发布条件与划分)；独立开发池及500题无检索基线已完成，最终7663题全量对照尚未完成。
 
-历史说明书、论文及多源解析原型保留，自建v3语料已退出当前检索路线；用药已完成给定标签内检索、问答及有限补查开发对照，尚未实现产品身份消歧或跨来源核对。引用ID来自输入只证明身份可查，不证明每条医学主张受到支持。电子 PDF 来源解析不表示报告 OCR 已完成。临床专项、Web／API 服务和一键部署仍在路线图中。
+历史说明书、论文及多源解析原型保留，自建v3语料已退出当前检索路线；用药已完成给定标签内检索、问答及有限补查开发对照，尚未实现产品身份消歧或跨来源核对。引用ID来自输入只证明身份可查，不证明每条医学主张受到支持。报告图像直读／OCR已有公开数据对照，PDF报告、字段精确定位及报告到证据链仍待完成。临床专项、Web／API服务和一键部署仍在路线图中。
 
 第三方文本按各自来源条件使用。PMC 按既定许可筛选；DailyMed 产品标签与 ACR 等资料的获取、使用和再分发条件分别核查。代码可见、页面可访问和材料可公开分发是不同事项，详见[数据使用条件记录](docs/medical_corpus_v3_research.md)。
 

@@ -10,17 +10,19 @@ from dotenv import load_dotenv  # 沿用项目环境加载方式。
 from pathlib import Path
 import pandas as pd
 import httpx  # OCR专用接口与聊天模型调用分别管理。
-from functools import partial
+from functools import partial, lru_cache  # 对照组在本次进程内复用同一查询向量。
+from types import SimpleNamespace  # 为已有检索函数提供相同的embed_query接口。
 from langchain_deepseek import ChatDeepSeek  # 创建整批共用的客户端。
 
 from benchmark_data import load_beir_dataset, load_mirage_dataset, load_fdarxbench_split, load_medrepbench_dataset  # 原生数据各自使用明确的读取协议。
 from benchmark_eval import evaluate_beir_retrieval, evaluate_query_rewrite_retrieval, evaluate_multiple_choice, evaluate_label_answers, evaluate_medrepbench_extraction  # 按任务选择已有评分函数。
-from embedding_index import prepare_document_embeddings
+from embedding_index import prepare_document_embeddings, prepare_qdrant_index  # 复用已有向量缓存及数据库入库接口。
+from embedding_cache_io import load_completed_document_embeddings  # 显式只读复用已经完成的历史向量。
 from embedding_adapter import build_embedding_model
 from evidence_review import iter_answer_reviews, iter_answer_revisions, build_evidence_retrieval_graph  # 复用原审查、修订及证据检索图。
 from retrieval_results_io import save_beir_results, save_qa_results, save_answer_review_results, save_answer_revision_results, save_report_extraction_results, _sha256_file  # 共用流式保存及输入摘要。
 from retrieve_bm25 import build_bm25, retrieve_bm25, load_lucene_bm25, retrieve_lucene_bm25, build_bm25_by_source, retrieve_bm25_by_source  # 复用已完成的来源内索引与检索。
-from retrieve_core import retrieve
+from retrieve_core import retrieve, retrieve_qdrant  # NumPy参考与Qdrant沿用相同的结果字段。
 from retrieve_rrf import retrieve_rrf
 from qa_core import iter_question_answers, iter_label_answers  # 选择题与说明书开放式问答使用各自的生成接口。
 from report_extraction import iter_report_extractions, iter_report_revalidations, grade_report_extraction, _index_report_extractions, REPORT_GRADE_NORMALIZATION_POLICY, _cached_report_ocr, _ocr_cache_location  # 共用原响应、缓存及来源身份。
@@ -49,62 +51,89 @@ def build_llm(config_dir, model_name, *, env_path):  # 为问答和审查共用�
     return llm, llm_config  # 业务入口分别使用客户端和可序列化的公共信息。
 
 
-def build_retriever(method, corpus_df, *, config_dir, cache_dir, evidence_path, embedding_model="bge_small"):  # 根据已读取的语料构造检索器，并返回方法配置。
+def _build_dense_backends(corpus_df, *, config_dir, cache_dir, evidence_path, embedding_model, backends, resources, completed_cache_path=None, collection_name=None, share_query_vectors=False):
+    """构造所选稠密后端，共用一次模型加载和同一份文档向量。"""
+    from importlib.metadata import version  # 记录当前运行包版本，与历史文档编码环境分开。
+
+    if not backends or any(name not in ('numpy', 'qdrant') for name in backends):  # 拒绝未实现的存储后端。
+        raise ValueError('Unknown dense backend')
+    if 'qdrant' in backends and resources is None:  # 连接必须有明确的整批关闭位置。
+        raise ValueError('Qdrant requires an ExitStack owned by the caller')
+    config_path = Path(config_dir).resolve() / 'embedding_profiles.json'  # 使用现有模型配置入口。
+    profile_bytes = config_path.read_bytes()  # 解析和指纹使用同一份实际字节。
+    profile = json.loads(profile_bytes)[embedding_model]  # 未知配置键保留KeyError。
+    embeddings = cache_info = None  # 未指定旧缓存时仍走原编码与断点恢复接口。
+    if completed_cache_path is not None:  # 显式选择历史快照，不按目录时间猜测。
+        print('核验并读取指定的完整文档向量缓存。', flush=True)  # 显示模型加载前的数据准备进度。
+        embeddings, cache_info = load_completed_document_embeddings(corpus_df, evidence_path=evidence_path, cache_path=completed_cache_path)  # 不重新编码或修改旧清单。
+        old_config = cache_info['document_config']  # 保留文档生成时的实际配置和包版本。
+        for field in ('model_name', 'model_kwargs', 'encode_kwargs'):  # 查询指令不属于文档编码配置。
+            if old_config[field] != profile[field]:  # 显式旧缓存不能配给另一模型或另一文档编码方式。
+                raise ValueError(f'Completed cache differs from the selected document profile: {field}')
+        if embeddings.shape[1] != profile['dimension']:  # 使用配置约定维度检查已保存矩阵。
+            raise ValueError('Completed cache dimension differs from the selected profile')
+    print(f"加载查询编码模型：{profile['model_name']}", flush=True)  # 每次构造只加载一次模型。
+    model = build_embedding_model(profile=profile)  # 保留原LangChain模型封装和输出归一化策略。
+    if model._client.get_embedding_dimension() != profile['dimension'] or model._client.max_seq_length != profile['max_seq_length']:  # 核对当前实际模型。
+        raise ValueError('embedding_model_profile is not consistent with the real model')
+    if embeddings is None:  # 未选择历史快照时保持原文档缓存逻辑。
+        embeddings, cache_info = prepare_document_embeddings(corpus_df, model, evidence_path=evidence_path, cache_dir=cache_dir, chunk_size=512, dimension=profile['dimension'])  # 允许已有完整缓存、断点恢复或新建。
+    query_model = model  # 普通单后端仍使用原模型对象。
+    if share_query_vectors:  # 只在同进程对照中启用按查询文本复用。
+        query_model = SimpleNamespace(embed_query=lru_cache(maxsize=None)(model.embed_query))  # 两个后端取得完全相同的浮点列表。
+    dense_config = {  # 沿用原保存器已有字段，并补充实际来源身份。
+        'device': model.model_kwargs['device'], 'embedding_dimension': profile['dimension'],  # 当前查询模型的设备及维度。
+        'embedding_model_profile': profile, 'embeddings_cache': cache_info, 'embeddings_shape': list(embeddings.shape),  # 历史文档配置保留在cache_info中。
+        'encode_kwargs': model.encode_kwargs, 'max_seq_length': profile['max_seq_length'],  # 当前选择的公开模型参数。
+        'model_kwargs': model.model_kwargs, 'model_name': model.model_name,  # 不写入客户端或凭据。
+        'query_encode_kwargs': model.query_encode_kwargs, 'query_prefix': model.query_encode_kwargs['prompt'],  # 明确本次实际查询指令。
+        'output_normalization': getattr(model, 'output_normalization', 'model_native'),  # 不假定历史和当前查询配置相同。
+        'profile_path': str(config_path), 'profile_sha256': hashlib.sha256(profile_bytes).hexdigest(),  # 固定实际配置文件。
+        'runtime_packages': {name: version(name) for name in ('langchain-huggingface', 'sentence-transformers', 'torch', 'numpy')},  # 与旧文档编码版本分列。
+        'shared_query_vectors': share_query_vectors,  # 标明对照的共享策略。
+    }
+    retrievers = {}  # 每个后端返回相同的(query,k)调用接口。
+    if 'numpy' in backends:  # 保留原NumPy实现作为存储迁移参照。
+        retrievers['numpy'] = partial(retrieve, embedding_model=query_model, evidences=corpus_df, embeddings=embeddings)  # 不改原点积与排序实现。
+    if 'qdrant' in backends:  # 只有选择该后端才创建数据库客户端。
+        from qdrant_client import QdrantClient  # NumPy和BM25不要求导入数据库客户端。
+        qdrant_path = Path(config_dir).resolve() / 'qdrant_profiles.json'  # 使用已核对的项目内配置。
+        qdrant_bytes = qdrant_path.read_bytes()  # 固定同一份连接和检索参数。
+        qdrant_profile = json.loads(qdrant_bytes)['local']  # 当前只有已经部署的local配置。
+        if version('qdrant-client') != qdrant_profile['client_version']:  # 客户端漂移须先明确记录。
+            raise ValueError('Qdrant client version differs from configuration')
+        if qdrant_profile['distance'] != 'Dot':  # 当前入库接口只实现了与原点积一致的度量。
+            raise ValueError('Current Qdrant import requires Dot distance')
+        if share_query_vectors and qdrant_profile['exact'] is not True:  # 首次存储迁移对照不能夹带近似检索变化。
+            raise ValueError('Dense backend comparison requires exact Qdrant search')
+        client = QdrantClient(url=qdrant_profile['url'], timeout=qdrant_profile['timeout'], prefer_grpc=qdrant_profile['prefer_grpc'])  # 共用一个REST连接池。
+        resources.callback(client.close)  # 构造后立即登记，后续失败时也能关闭。
+        server_info = client.info()  # 只读确认本轮实际连接的服务版本。
+        if server_info.version != qdrant_profile['server_version']:  # 不把另一服务版本当作已固定配置。
+            raise ValueError('Qdrant server version differs from configuration')
+        collection_name = collection_name if collection_name is not None else f'{Path(evidence_path).parent.name}_{embedding_model}'  # 稳定默认集合名，不附加时间戳。
+        print(f'准备Qdrant集合：{collection_name}', flush=True)  # 新建、恢复和复用使用同一个入库函数。
+        index_info = prepare_qdrant_index(corpus_df, embeddings, client=client, collection_name=collection_name, cache_info=cache_info, batch_size=qdrant_profile['upsert_batch_size'])  # 分批写入或复用已核验的文档向量索引。
+        retrievers['qdrant'] = partial(retrieve_qdrant, embedding_model=query_model, client=client, collection_name=collection_name, exact=qdrant_profile['exact'])  # 后续可由RRF或Agent复用。
+        dense_config['qdrant'] = {'profile_path': str(qdrant_path), 'profile_sha256': hashlib.sha256(qdrant_bytes).hexdigest(), 'profile': qdrant_profile, 'actual_server_version': server_info.version, 'actual_client_version': version('qdrant-client'), 'index': index_info}  # 保存服务与索引的实际身份。
+    return retrievers, dense_config  # 连接由调用方ExitStack持有到整批评测和保存结束。
+
+
+def build_retriever(method, corpus_df, *, config_dir, cache_dir, evidence_path, embedding_model="bge_small", dense_backend="numpy", completed_cache_path=None, collection_name=None, resources=None):  # 根据已读取的语料构造检索器，并返回方法配置。
     if method not in ("bm25", "dense", "rrf"):  # 共享函数只支持已经实现的三种方法。
         raise ValueError(f"Unknown method: {method}")  # 对不支持的方法给出明确错误。
+    if dense_backend not in ('numpy', 'qdrant'):  # 后端选择与dense／bm25／rrf方法分开。
+        raise ValueError('Unknown dense backend')
+    if method == 'bm25' and (dense_backend != 'numpy' or completed_cache_path is not None or collection_name is not None):  # BM25不消费向量配置。
+        raise ValueError('Dense backend options require dense or rrf')
+    if dense_backend != 'qdrant' and collection_name is not None:  # 不静默忽略无效集合名。
+        raise ValueError('collection_name requires the Qdrant backend')
     config = {"retrieval_method": method}
     
     if method in ("dense", "rrf"):
-        config_path = config_dir / "embedding_profiles.json"
-        
-        profiles = json.loads(config_path.read_text(encoding="utf-8"))
-    
-        if not embedding_model in profiles: raise ValueError("Unknown embedding model profile: " + embedding_model)
-    
-        embedding_model_profile = profiles[embedding_model]
-                
-        embedding_model = build_embedding_model(
-            profile=embedding_model_profile
-        )
-
-        # 核对模型的真实维度、长度与配置一致
-        if not (
-            embedding_model._client.get_embedding_dimension() == embedding_model_profile['dimension']
-            and
-            embedding_model._client.max_seq_length == embedding_model_profile['max_seq_length']
-            ):
-            raise ValueError("embedding_model_profile is not consistent with the real model")
-
-        embeddings, cache_info = prepare_document_embeddings(
-            corpus_df, embedding_model, evidence_path=evidence_path, cache_dir=cache_dir, chunk_size=512, dimension=embedding_model_profile['dimension']
-            )
-
-        dense_retrieve_fn = partial(
-            retrieve,
-            embedding_model=embedding_model,
-            evidences=corpus_df,
-            embeddings=embeddings
-        )
-        
-        
-        config["dense"] = {
-            "device": embedding_model.model_kwargs["device"],
-            "embedding_dimension": embedding_model_profile['dimension'],
-            "embedding_model_profile": embedding_model_profile,
-            "embeddings_cache": cache_info,
-            "embeddings_shape": embeddings.shape,
-            "encode_kwargs": embedding_model.encode_kwargs,
-            "max_seq_length": embedding_model_profile['max_seq_length'],
-            "model_kwargs": embedding_model.model_kwargs,
-            "model_name": embedding_model.model_name,
-            "query_encode_kwargs": embedding_model.query_encode_kwargs,
-            "query_prefix": embedding_model.query_encode_kwargs["prompt"]
-        }
-
-        if getattr(embedding_model, "output_normalization", None):
-            config["dense"]["output_normalization"] = embedding_model.output_normalization
-        else:
-            config["dense"]["output_normalization"] = "model_native"
+        dense_retrievers, dense_config = _build_dense_backends(corpus_df, config_dir=config_dir, cache_dir=cache_dir, evidence_path=evidence_path, embedding_model=embedding_model, backends=(dense_backend,), resources=resources, completed_cache_path=completed_cache_path, collection_name=collection_name)  # 普通运行只构造所选后端。
+        dense_retrieve_fn = dense_retrievers[dense_backend]  # RRF也复用本次所选的稠密后端。
+        config['dense'] = {**dense_config, 'backend': dense_backend}  # 保留原配置层级。
 
     if method in ("bm25", "rrf"):
         bm25_results = build_bm25(corpus_df, k1=1.5, b=0.75, epsilon=0.25)
@@ -143,7 +172,92 @@ def build_retriever(method, corpus_df, *, config_dir, cache_dir, evidence_path, 
         }
     return retrieve_fn, config
 
-def main(method, config_dir, data_dir, split, cache_dir, run_name, *, embedding_model="bge_small", rewrite_path=None, dataset_format="beir", split_manifest=None):
+def _run_dense_backend_comparison(corpus_df, queries_df, qrels, retrievers, dense_config, *, config, run_name, result_dir):
+    """复用原评分和保存函数，记录同一查询向量下的存储后端差异。"""
+    import numpy as np  # 仅为共享查询向量计算内容摘要和分数差异。
+    from time import perf_counter  # 编码耗时与后端检索耗时分开。
+    from tqdm import tqdm  # 显示完整开发集的查询编码进度。
+
+    query_model = retrievers['numpy'].keywords['embedding_model']  # 两个回调共享同一个缓存接口。
+    print(f'编码并共享全部{len(queries_df)}道题的查询向量。', flush=True)  # 编码在两组计时前完成。
+    start = perf_counter()  # 只统计本次完整查询编码阶段。
+    query_vectors = [query_model.embed_query(text) for text in tqdm(queries_df['query'], desc='查询编码', unit='题')]  # 相同文本只调用一次模型。
+    encoding_ms = (perf_counter() - start) * 1000  # 不摊入某一个后端的检索延迟。
+    query_matrix = np.asarray(query_vectors, dtype=np.float32)  # 摘要使用明确的FP32表示，不修改传给原检索器的列表。
+    query_encoding = {  # 保存这次共享输入的实际身份和编码范围。
+        'policy': 'precomputed_shared_queries', 'query_count': len(queries_df),  # 两组使用同一查询集合和顺序。
+        'unique_query_count': query_model.embed_query.cache_info().currsize,  # 文本重复时不重复编码。
+        'float32_vectors_sha256': hashlib.sha256(query_matrix.tobytes(order='C')).hexdigest(),  # 用于核对本次两组的共享向量。
+        'ordered_queries_sha256': hashlib.sha256(json.dumps(queries_df[['id', 'query']].to_dict(orient='records'), ensure_ascii=False, sort_keys=True).encode('utf-8')).hexdigest(),  # 绑定题号、文本和顺序。
+        'precompute_latency_ms': encoding_ms, 'latency_scope': 'query encoding before both backend evaluations',  # 查询编码只计一次。
+    }
+    cards = {row['id']: row for row in corpus_df.to_dict(orient='records')}  # 用实际语料核对返回的原文与定位。
+    summaries, frames = {}, {}  # 两组保留独立指标、逐题结果和评分输入。
+    for backend in ('numpy', 'qdrant'):  # 固定执行顺序并在结果中记录。
+        def checked_retrieve(query, k, *, selected=backend):  # 校验两个后端返回的相同业务合同。
+            hits = retrievers[selected](query, k)  # 调用所选后端的检索函数。
+            for hit in hits:  # 不仅核对ID，还核对引用所需内容。
+                card = cards[hit['id']]  # 未知ID保留KeyError，不能补造来源。
+                if any(hit[field] != card[field] for field in ('text', 'source_id', 'locator')):  # 数据库存取不能改变原文与定位。
+                    raise ValueError(f"Retrieved evidence content differs from the corpus: {hit['id']}")
+            return hits  # 不重新排序、改分或删除结果。
+        print(f'评测{backend}：{len(queries_df)}道题。', flush=True)  # 每组直接运行完整题目集合。
+        eval_df, run = evaluate_beir_retrieval(queries_df, qrels, checked_retrieve, ks=tuple(config['ks']))  # 沿用原评分算法。
+        frames[backend] = eval_df  # 供后续逐题差异分析使用。
+        selected_config = {**dense_config, 'backend': backend}  # 方法配置层级保持原风格。
+        if backend == 'numpy':  # 数据库服务身份只属于数据库组。
+            selected_config.pop('qdrant', None)  # 共用模型准备不等于NumPy调用了数据库检索。
+        group_config = {**config, 'dense': selected_config, 'query_encoding': query_encoding, 'backend_comparison': {'enabled': True, 'execution_order': ['numpy', 'qdrant'], 'payload_correspondence_check': True}}  # 明确计时和对照条件。
+        summaries[backend] = save_beir_results(eval_df, run, config=group_config, run_name=f'{run_name}_{backend}', result_dir=result_dir)  # 复用原三份产物保存格式。
+    numpy_rows = frames['numpy'].set_index('query_id').to_dict(orient='index')  # 按题号关联，不依赖文件行号碰巧一致。
+    qdrant_rows = frames['qdrant'].set_index('query_id').to_dict(orient='index')  # 保留实际排序和分数。
+    per_query = []  # 每题都保留对应分数及排序差异。
+    for query_id in queries_df['id']:  # 使用原开发集顺序。
+        left, right = numpy_rows[query_id], qdrant_rows[query_id]  # 不从任一后端反推评测分母。
+        left_scores = dict(zip(left['retrieved_ids'], left['scores']))  # 分数比较按文档ID对齐。
+        right_scores = dict(zip(right['retrieved_ids'], right['scores']))  # 排名不同不造成分数错配。
+        common = left_scores.keys() & right_scores.keys()  # 共同返回文档才能直接比较已保存分数。
+        errors = [abs(left_scores[key] - right_scores[key]) for key in common]  # 不把另一文档的分数配到当前位置。
+        row = {  # 不强迫并列或近似并列结果具有相同排序。
+            'query_id': query_id, 'common_document_count': len(common),  # 给出实际可比较范围。
+            'max_abs_score_difference': max(errors) if errors else None,  # 没有共同文档时不填假0。
+            'common_scores_close': bool(all(np.isclose(left_scores[key], right_scores[key], rtol=1e-5, atol=1e-6) for key in common)) if common else None,  # 仅做数值诊断，不改变原始结果。
+            'numpy_only_ids': [key for key in left['retrieved_ids'] if key not in right_scores],  # 保留边界候选差异待分析。
+            'qdrant_only_ids': [key for key in right['retrieved_ids'] if key not in left_scores],  # 不自动把差异认作并列或错误。
+        }
+        for k in config['ks']:  # 同时比较Top-10和Top-100。
+            row[f'same_order_at_{k}'] = left['retrieved_ids'][:k] == right['retrieved_ids'][:k]  # 顺序完全一致。
+            row[f'same_set_at_{k}'] = set(left['retrieved_ids'][:k]) == set(right['retrieved_ids'][:k])  # 候选相同但顺序可不同。
+        per_query.append(row)  # 包含一致题，避免只展示改善样例。
+    comparison = {  # 这是检索存储迁移结果，不是临床推理准确率。
+        'status': 'completed', 'query_count': len(queries_df), 'query_encoding': query_encoding,  # 记录真实输入与执行状态。
+        'metrics': {backend: summaries[backend]['metrics'] for backend in summaries},  # 两组真实相关性指标。
+        'metric_delta_qdrant_minus_numpy': {key: summaries['qdrant']['metrics'][key] - value for key, value in summaries['numpy']['metrics'].items()},  # 不要求预设收益。
+        'same_order_query_counts': {str(k): sum(row[f'same_order_at_{k}'] for row in per_query) for k in config['ks']},  # 保留不同K的排序统计。
+        'same_set_query_counts': {str(k): sum(row[f'same_set_at_{k}'] for row in per_query) for k in config['ks']},  # 与严格顺序统计分列。
+        'score_tolerance': {'rtol': 1e-5, 'atol': 1e-6, 'scope': 'diagnostic for common returned documents only; no score or ranking edits'},  # 精度阈值不用于篡改指标。
+        'latency_scope': 'backend lookup, hit mapping and payload checks using shared precomputed queries; encoding reported separately',  # 说明两组延迟边界。
+        'group_run_names': {name: f'{run_name}_{name}' for name in summaries}, 'per_query': per_query,  # 指向原保存格式。
+    }
+    comparison_path = Path(result_dir) / f'{run_name}_comparison.json'  # 只新增本轮对照摘要，不新增根脚本。
+    with comparison_path.open('x', encoding='utf-8') as stream:  # 禁止覆盖历史对照。
+        json.dump(comparison, stream, ensure_ascii=False, indent=2, allow_nan=False)  # 不把非有限数值写入结果。
+        stream.write('\n')  # 保持项目JSON文件的结尾换行。
+    print(f'后端逐题对照：{comparison_path}', flush=True)  # 给出可回查位置。
+    return summaries  # CLI与原问题／改写两组模式一样显示两组指标。
+
+
+def main(method, config_dir, data_dir, split, cache_dir, run_name, *, embedding_model="bge_small", rewrite_path=None, dataset_format="beir", split_manifest=None, dense_backend="numpy", completed_cache_path=None, collection_name=None, compare_dense_backends=False):
+    if dense_backend not in ('numpy', 'qdrant'):  # 在读取数据和加载模型前检查新参数。
+        raise ValueError('Unknown dense backend')
+    if type(compare_dense_backends) is not bool:  # 不接受字符串作为对照开关。
+        raise TypeError('compare_dense_backends must be a boolean')
+    if compare_dense_backends and (method != 'dense' or dataset_format != 'beir' or rewrite_path is not None):  # 每次只比较存储后端，不混入方法或改写变化。
+        raise ValueError('Backend comparison requires BEIR dense retrieval without query rewriting')
+    if method == 'bm25' and (dense_backend != 'numpy' or completed_cache_path is not None or collection_name is not None):  # BM25没有稠密向量输入。
+        raise ValueError('Dense backend options require dense or rrf')
+    if dataset_format != 'beir' and (compare_dense_backends or dense_backend != 'numpy' or completed_cache_path is not None or collection_name is not None):  # 未接入的原生来源范围不可静默失效。
+        raise ValueError('Dense backend options currently require the BEIR layout')
     if dataset_format not in ("beir", "fdarxbench"): raise ValueError("unknown dataset_format")  # 不猜测目录中的数据类型。
     if dataset_format == "beir" and split_manifest is not None: raise ValueError("split_manifest requires fdarxbench format")  # 旧BEIR继续使用自己的qrels划分。
     if dataset_format == "fdarxbench":  # 原生布局只增加入口适配，不改检索及评分函数。
@@ -189,11 +303,18 @@ def main(method, config_dir, data_dir, split, cache_dir, run_name, *, embedding_
         return save_beir_results(eval_df, run, config=config, run_name=run_name, result_dir=root / "results", source_inputs={"files": {"labels": labels_path, "qa": qa_path, "split_manifest": split_manifest}, "document_ids": corpus_df["id"].tolist(), "query_ids": selected_ids})  # 原保存器记录实际原件，不制造中间BEIR副本。
     if not method in ("bm25", "dense", "rrf"): raise ValueError("Unknown method: " + method)
     
-    run_name = run_name if run_name else f"{data_dir.name}_{method}_{embedding_model}_{split}"
+    default_name = f"{data_dir.name}_{method}_{embedding_model}_{split}"  # 保留原NumPy默认名称。
+    if compare_dense_backends:
+        default_name += "_backend_comparison"  # 对照采用稳定名称，不生成时间戳。
+    elif dense_backend == "qdrant":
+        default_name += "_qdrant"  # 单数据库组与原参考组区分。
+    run_name = run_name if run_name else default_name  # 显式名称始终优先。
 
     result_dir = Path(__file__).resolve().parent / "results"  # 沿用项目原来的输出目录。
-    prefixes = (run_name,) if rewrite_path is None else (f"{run_name}_original", f"{run_name}_rewritten")  # 根据模式确定一个或两个输出前缀。
-    check_output_paths(result_dir, prefixes)  # 在数据读取和检索器构造前，共用单组或两组输出检查。
+    prefixes = (f"{run_name}_numpy", f"{run_name}_qdrant") if compare_dense_backends else ((run_name,) if rewrite_path is None else (f"{run_name}_original", f"{run_name}_rewritten"))  # 启动前保护全部组的原始产物。
+    check_output_paths(result_dir, prefixes)  # 输出检查先于数据读取、模型加载和数据库操作。
+    if compare_dense_backends and (result_dir / f"{run_name}_comparison.json").exists():  # 额外保护逐题差异摘要。
+        raise FileExistsError(result_dir / f"{run_name}_comparison.json")
         
     corpus_df, queries_df, qrels = load_beir_dataset(data_dir, split=split)
     
@@ -213,46 +334,53 @@ def main(method, config_dir, data_dir, split, cache_dir, run_name, *, embedding_
             "retrieval_method": method
         }
 
-    retrieve_fn, retrieval_config = build_retriever(  # 共用检索器构造逻辑。
-            method, corpus_df,  # 传入所选方法和已经读取的语料表。
-            config_dir=config_dir,  # 沿用模型配置目录。
-            cache_dir=cache_dir,  # 沿用向量缓存目录。
-            evidence_path=data_dir / "corpus.jsonl",  # BEIR调用者明确提供实际语料文件。
-            embedding_model=embedding_model,  # 传递已有模型配置选择。
-        )  # 得到检索回调和方法配置。
-    config.update(retrieval_config)  # 将方法配置合并进原有运行配置。
+    config['source_sha256'] = {name: _sha256_file(Path(__file__).resolve().parent / name) for name in ('run_benchmark_eval.py', 'benchmark_data.py', 'benchmark_eval.py', 'embedding_index.py', 'embedding_cache_io.py', 'embedding_adapter.py', 'retrieve_core.py', 'retrieval_results_io.py')}  # 固定本轮实际源码身份。
+    with ExitStack() as resources:  # 数据库连接覆盖构建、评测和保存，异常时也关闭。
+        if compare_dense_backends:  # 两组共用一次模型加载和一次查询编码。
+            retrievers, dense_config = _build_dense_backends(corpus_df, config_dir=config_dir, cache_dir=cache_dir, evidence_path=data_dir / 'corpus.jsonl', embedding_model=embedding_model, backends=('numpy', 'qdrant'), resources=resources, completed_cache_path=completed_cache_path, collection_name=collection_name, share_query_vectors=True)  # 不另建平行评测入口。
+            return _run_dense_backend_comparison(corpus_df, queries_df, qrels, retrievers, dense_config, config=config, run_name=run_name, result_dir=result_dir)  # 原指标和保存器保持。
+        retrieve_fn, retrieval_config = build_retriever(  # 共用检索器构造逻辑。
+                method, corpus_df,  # 传入所选方法和已经读取的语料表。
+                config_dir=config_dir,  # 沿用模型配置目录。
+                cache_dir=cache_dir,  # 沿用向量缓存目录。
+                evidence_path=data_dir / "corpus.jsonl",  # BEIR调用者明确提供实际语料文件。
+                embedding_model=embedding_model,  # 传递已有模型配置选择。
+                dense_backend=dense_backend, completed_cache_path=completed_cache_path,  # 指定后端及可选的完整旧缓存。
+                collection_name=collection_name, resources=resources,  # 连接在整批保存结束后关闭。
+            )  # 得到检索回调和方法配置。
+        config.update(retrieval_config)  # 将方法配置合并进原有运行配置。
     
-    if rewrite_path is None:
-        eval_df, run = evaluate_beir_retrieval(queries_df, qrels, retrieve_fn, ks=(10,100))
-        summary = save_beir_results(
-            eval_df,
-            run,
-            config=config,
-            run_name=run_name,
-            result_dir=Path(__file__).resolve().parent / "results"
-        )
-        return summary
-    else:
-        paired = evaluate_query_rewrite_retrieval(queries_df, qrels, retrieve_fn, rewrite_records=rewrite_records, ks=(10, 100))  # 由当前检索方法比较同一批原问题和保存表达。
-        summaries = {}
-        config["query_subset_ids"] = paired["query_inputs"]["id"].tolist()  # 将实际参评表的题号列转成列表。
-        config["rewrite_source"] = {  # 组装本轮改写输入的来源信息。
-            "path": str(rewrite_path.resolve()),  # 将改写文件绝对路径保存为字符串。
-            "sha256": hashlib.sha256(rewrite_bytes).hexdigest(),  # 使用前面已经读入的字节计算指纹。
-            "query_inputs": paired["query_inputs"].to_dict(orient="records"),  # 将输入表转换成每行一个字典的列表。
-        }  # 结束来源信息字典。
-        for key in ("original", "rewritten"):
-            group = paired[key]
-            group_config = {**config, "query_variant": key}
+        if rewrite_path is None:
+            eval_df, run = evaluate_beir_retrieval(queries_df, qrels, retrieve_fn, ks=(10,100))
             summary = save_beir_results(
-                group["eval_df"],
-                group["run"],
-                config=group_config,
-                run_name=f"{run_name}_{key}",
+                eval_df,
+                run,
+                config=config,
+                run_name=run_name,
                 result_dir=Path(__file__).resolve().parent / "results"
             )
-            summaries[key]=summary
-        return summaries
+            return summary
+        else:
+            paired = evaluate_query_rewrite_retrieval(queries_df, qrels, retrieve_fn, rewrite_records=rewrite_records, ks=(10, 100))  # 由当前检索方法比较同一批原问题和保存表达。
+            summaries = {}
+            config["query_subset_ids"] = paired["query_inputs"]["id"].tolist()  # 将实际参评表的题号列转成列表。
+            config["rewrite_source"] = {  # 组装本轮改写输入的来源信息。
+                "path": str(rewrite_path.resolve()),  # 将改写文件绝对路径保存为字符串。
+                "sha256": hashlib.sha256(rewrite_bytes).hexdigest(),  # 使用前面已经读入的字节计算指纹。
+                "query_inputs": paired["query_inputs"].to_dict(orient="records"),  # 将输入表转换成每行一个字典的列表。
+            }  # 结束来源信息字典。
+            for key in ("original", "rewritten"):
+                group = paired[key]
+                group_config = {**config, "query_variant": key}
+                summary = save_beir_results(
+                    group["eval_df"],
+                    group["run"],
+                    config=group_config,
+                    run_name=f"{run_name}_{key}",
+                    result_dir=Path(__file__).resolve().parent / "results"
+                )
+                summaries[key]=summary
+            return summaries
 
 def main_qa(config_dir, benchmark_path,
             *, 
@@ -260,7 +388,12 @@ def main_qa(config_dir, benchmark_path,
             mode, task=None, limit=None, run_name=None, retrieve_fn=None, retrieval_config=None, k=32,
             method="bm25", evidence_path=None, cache_dir=None, embedding_model="bge_small",
             index_path=None, agentic_retrieval=False, max_retrieval_rounds=2, review_task="clinical_decision",
-            dataset_format="beir", data_dir=None, split="dev", split_manifest=None, context_mode=None, judge_model_name="deepseek_v4_pro", max_workers=1):
+            dataset_format="beir", data_dir=None, split="dev", split_manifest=None, context_mode=None, judge_model_name="deepseek_v4_pro", max_workers=1, dense_backend="numpy", completed_cache_path=None, collection_name=None):
+    dense_options = dense_backend != 'numpy' or completed_cache_path is not None or collection_name is not None  # 只检查明确指定的新增后端参数。
+    if dense_backend not in ('numpy', 'qdrant'):
+        raise ValueError('Unknown dense backend')
+    if dense_options and (dataset_format != 'beir' or mode != 'rag' or method not in ('dense', 'rrf') or index_path is not None or retrieve_fn is not None):  # 不让新参数在闭卷、Lucene或来源内标签分支中被忽略。
+        raise ValueError('Dense backend options require corpus-based dense or rrf RAG')
     if dataset_format not in ("beir", "fdarxbench"): raise ValueError("unknown dataset_format")  # 数据协议由调用方显式选择。
     if type(max_workers) is not int: raise TypeError("max_workers must be an integer")  # 并发参数在加载数据或创建客户端前检查。
     if max_workers < 1: raise ValueError("max_workers must be positive")  # 默认一题串行。
@@ -359,6 +492,7 @@ def main_qa(config_dir, benchmark_path,
         questions_df = questions_df.iloc[:limit].copy()  # 必须赋回变量，后面的生成才会使用截取后的表。
     gold_answers = {query_id: gold_answers[query_id] for query_id in questions_df["id"]}  # 与实际选中的题目同步。
     searcher = None
+    resources = ExitStack()  # 持有本轮可选数据库连接，覆盖生成器的完整消费过程。
     try:
         if mode == "rag":
             if type(k) != int: raise TypeError("k must be an integer")  # 检索条数必须是整数。
@@ -411,6 +545,8 @@ def main_qa(config_dir, benchmark_path,
                         cache_dir=cache_dir,  # 使用本次缓存目录。
                         evidence_path=evidence_path,  # 使用实际语料文件固定缓存身份。
                         embedding_model=embedding_model,  # 沿用Embedding配置选择。
+                        dense_backend=dense_backend, completed_cache_path=completed_cache_path,  # 显式传入后端与历史缓存。
+                        collection_name=collection_name, resources=resources,  # 整批结束时统一关闭连接。
                     )  # 返回的回调会交给现有批量问答函数。
                     evidence_digest = hashlib.sha256()  # 创建文件摘要计算器。
                     with evidence_path.open("rb") as stream:  # 以二进制方式读取实际语料。
@@ -471,6 +607,8 @@ def main_qa(config_dir, benchmark_path,
             "retrieval_results_io.py",  # 流式保存和用量汇总。
             "retrieve_bm25.py"
         )  # 源码均位于项目根目录。
+        if method in ("dense", "rrf") and mode == "rag":
+            source_files += ("retrieve_core.py", "embedding_index.py", "embedding_cache_io.py", "embedding_adapter.py")  # 固定实际稠密后端和向量来源处理源码。
         if agentic_retrieval:
             source_files += ("evidence_review.py", "query_rewrite.py", "retrieve_rrf.py")  # 补充影响证据图、定向查询及融合行为的源码身份。
 
@@ -505,6 +643,7 @@ def main_qa(config_dir, benchmark_path,
     finally:
         if searcher is not None:
             searcher.close()
+        resources.close()  # 即使批量问答失败，也释放已登记的Qdrant连接。
 
 def main_answer_review(config_dir, answers_path, *, model_name, task=None, limit=None, run_name=None, reviews_path=None, benchmark_path=None, use_feedback=True):  # 沿用原入口，反馈开关只控制修订生成时是否提供旧答案和审查。
     from importlib.metadata import version  # 记录实际图框架版本，不读取密钥或环境变量。
@@ -829,6 +968,10 @@ if __name__ == "__main__":
     parser.add_argument("--dataset-format", choices=["beir", "fdarxbench", "medrepbench"], default="beir", help="数据布局；medrepbench使用--data-dir指定原件source目录")  # 报告布局显式进入字段抽取。
     parser.add_argument("--split-manifest", type=Path, default=None, help="原生benchmark预先冻结的项目划分清单")  # 不在评测中重新分组。
     parser.add_argument("--embedding-model", choices=["bge_small", "qwen3_8b"], default="bge_small")
+    parser.add_argument("--dense-backend", choices=["numpy", "qdrant"], default="numpy", help="Dense或RRF的稠密检索后端；原命令默认保持NumPy")  # 方法与存储后端分别选择。
+    parser.add_argument("--completed-cache", type=Path, default=None, help="显式复用包含manifest.json和vectors.npy的完整历史文档缓存目录")  # 不改变原--cache父目录的含义。
+    parser.add_argument("--collection", default=None, help="Qdrant集合名；默认数据目录名加Embedding配置名")  # 可选稳定默认名称，不附加时间戳。
+    parser.add_argument("--compare-dense-backends", action="store_true", default=False, help="同进程比较NumPy和Qdrant，复用同一批查询向量")  # 使用原评分与保存器。
     parser.add_argument("--split", choices=["dev", "train", "test", "heldout"], default="dev") # heldout仅用于显式原生数据协议，BEIR读取仍检查原有划分。
     parser.add_argument("--rewrite-results", type=Path, default=None) # 改写结果路径
     parser.add_argument("--run-name") # 指定本次结果名称
@@ -859,6 +1002,13 @@ if __name__ == "__main__":
     
                             
     args = parser.parse_args()
+    dense_options = args.dense_backend != 'numpy' or args.completed_cache is not None or args.collection is not None  # 默认值不改变历史其他任务。
+    if args.compare_dense_backends and (args.method != 'dense' or args.dataset_format != 'beir' or any(value is not None for value in (args.benchmark, args.answer_results, args.rewrite_results, args.context_mode, args.index))):  # 对照只改变存储后端。
+        parser.error('--compare-dense-backends requires BEIR dense retrieval without QA, Lucene or query rewriting')
+    if dense_options and (args.dataset_format != 'beir' or args.method not in ('dense', 'rrf') or args.answer_results is not None or args.index is not None or (args.benchmark is not None and args.mode != 'rag')):  # 防止新增参数被无关分支静默忽略。
+        parser.error('Dense backend options require BEIR dense/rrf retrieval or corpus-based RAG')
+    if args.collection is not None and args.dense_backend != 'qdrant' and not args.compare_dense_backends:  # 只有数据库组使用集合名。
+        parser.error('--collection requires --dense-backend qdrant or --compare-dense-backends')
     report_extraction = args.dataset_format == "medrepbench"
     if not report_extraction and (args.report_input != "image" or args.ocr_cache is not None or args.ocr_model_name != "deepseek_ocr"):
         parser.error("OCR parameters require --dataset-format medrepbench")
@@ -957,6 +1107,7 @@ if __name__ == "__main__":
                     evidence_path=args.evidences,
                     cache_dir=cache_dir,
                     embedding_model=embedding_model,
+                    dense_backend=args.dense_backend, completed_cache_path=args.completed_cache, collection_name=args.collection,  # 选择题RAG复用同一后端构造。
                     k=args.k,
                     index_path=index_path,
                     agentic_retrieval=args.agentic_retrieval,
@@ -977,9 +1128,13 @@ if __name__ == "__main__":
             rewrite_path=rewrite_results_path,
             dataset_format=args.dataset_format,  # 原有默认BEIR保持不变。
             split_manifest=args.split_manifest,  # 原生布局明确传递冻结清单。
+            dense_backend=args.dense_backend, completed_cache_path=args.completed_cache, collection_name=args.collection,  # 不修改已有缓存和方法参数的名称。
+            compare_dense_backends=args.compare_dense_backends,  # 对照由同一入口执行两组完整题目。
             )
 
-        if rewrite_results_path is None:  # 原模式返回一个摘要。
+        if args.compare_dense_backends:  # 两组共享查询向量，分别显示真实指标。
+            print(json.dumps({backend: item['metrics'] for backend, item in summary.items()}, ensure_ascii=False, indent=2))
+        elif rewrite_results_path is None:  # 原模式返回一个摘要。
             print(summary["metrics"])  # 沿用原来的指标输出。
         else:  # 改写模式返回两个组的摘要。
             print(json.dumps({variant: item["metrics"] for variant, item in summary.items()}, ensure_ascii=False, indent=2))  # 分别打印两组指标。
